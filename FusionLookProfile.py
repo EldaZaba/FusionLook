@@ -23,10 +23,10 @@ def _local_edges(sk):
     import Part
     out = []
     try:
-        inv = sk.Placement.inverse().toMatrix()
+        inv = sk.Placement.inverse()
         for e in sk.Shape.Edges:              # sketch shape: placed with the sketch's Placement
             e2 = e.copy()
-            e2.transformShape(inv)
+            e2.Placement = inv.multiply(e2.Placement)
             out.append(e2)
     except Exception:
         pass

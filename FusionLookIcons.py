@@ -263,10 +263,138 @@ def _draw(name, pn):
         pn.poly([q(-6, -6, 1), q(6, -6, 1), q(6, 6, 1), q(-6, 6, 1)], QtGui.QColor(144, 202, 249), BLUE, 1.3)
         pn.arrow(q(0, 0, 1), q(0, 0, 9), BLUE, 1.6)
     elif name == "move":
+        # a body with a move handle: arrows along the two ground axes and up (original artwork)
+        pn.box(-4.5, -4.5, -5, 9, 9, 7, ox=12, oy=15)
+        q = lambda a, b, c: iso(a, b, c, 12, 15)
+        c = q(0, 0, 2)
+        pn.arrow(c, q(11, 0, 2), BLUE, 1.7, 3.0)
+        pn.arrow(c, q(0, 11, 2), BLUE, 1.7, 3.0)
+        pn.arrow(c, q(-11, 0, 2), BLUE, 1.7, 3.0)
+        pn.arrow(c, q(0, -11, 2), BLUE, 1.7, 3.0)
+        pn.circle(c, 1.8, BLUE, 1.0, WHITE)
+    elif name == "scale":
+        q = lambda a, b, c: iso(a, b, c, 12, 13)
+        x0, y0, z0, X, Y, Z = -8, -8, -6, 8, 8, 8          # the scaled-up outline
+        for face in ([(x0, y0, Z), (X, y0, Z), (X, Y, Z), (x0, Y, Z)],
+                     [(X, y0, z0), (X, Y, z0), (X, Y, Z), (X, y0, Z)],
+                     [(x0, Y, z0), (X, Y, z0), (X, Y, Z), (x0, Y, Z)]):
+            pn.poly([q(*v) for v in face], None, BLUE, 1.0, dash=True)
+        pn.box(-8, -8, -6, 8, 8, 7, ox=12, oy=13)
+        pn.arrow(q(0, 0, 1), q(6, 6, 7), BLUE, 1.6, 2.6)
+    elif name == "split":
+        pn.box(-6, -6, -5, 12, 12, 4)
+        pn.box(-6, -6, 1, 12, 12, 4)
+        q = lambda a, b, c: iso(a, b, c)
+        pn.poly([q(-9, -9, 0), q(9, -9, 0), q(9, 9, 0), q(-9, 9, 0)], QtGui.QColor(255, 183, 77, 120), ORANGE, 1.1)
+    elif name == "align":
+        pn.box(-7, -2, -5, 5, 5, 6)
+        pn.box(2, -2, -5, 5, 5, 9)
+        q = lambda a, b, c: iso(a, b, c)
+        pn.line(q(-9, 0, 1), q(9, 0, 1), BLUE, 1.2, dash=True)
+        pn.arrow(q(-4.5, 0.5, 6), q(-4.5, 0.5, 2.2), BLUE, 1.4, 2.4)
+    elif name == "joint":
+        pn.box(-7, -6, -6, 7, 12, 5)
+        pn.box(1, -6, -1, 7, 12, 5, top=QtGui.QColor(236, 240, 245))
+        q = lambda a, b, c: iso(a, b, c)
+        c = q(0.5, 0, -1)
+        pn.circle(c, 3.4, BLUE, 1.6, WHITE)
+        pn.circle(c, 1.2, BLUE, 1.0, BLUE)
+    elif name == "patch":
+        path = QtGui.QPainterPath(P(3, 15))
+        path.cubicTo(P(7, 7), P(14, 6), P(21, 9))
+        path.lineTo(P(21, 16))
+        path.cubicTo(P(15, 13), P(8, 15), P(3, 21))
+        path.closeSubpath()
+        p.setPen(QtGui.QPen(BLUE, 1.4)); p.setBrush(BLUE_F); p.drawPath(path)
+        pn.line(P(3, 15), P(3, 21), OUT, 1.4)
+        pn.line(P(21, 9), P(21, 16), OUT, 1.4)
+    elif name == "extend":
+        pn.poly([P(3, 17), P(12, 12), P(12, 19), P(3, 22)], QtGui.QColor(214, 220, 227), OUT, 1.0)
+        pn.poly([P(12, 12), P(20, 8), P(20, 15), P(12, 19)], BLUE_F, BLUE, 1.1, dash=True)
+        pn.arrow(P(13, 15.5), P(21, 11.5), BLUE, 1.5, 2.6)
+    elif name == "thicken":
+        q = lambda a, b, c: iso(a, b, c)
+        pn.poly([q(-8, -8, -3), q(8, -8, -3), q(8, 8, -3), q(-8, 8, -3)], BLUE_F, BLUE, 1.2)
+        pn.box(-8, -8, -3, 16, 16, 4, top=QtGui.QColor(214, 220, 227, 200))
+        pn.arrow(q(0, 0, 1), q(0, 0, 8), BLUE, 1.5, 2.6)
+    elif name == "offset":
+        q = lambda a, b, c: iso(a, b, c)
+        pn.poly([q(-8, -8, -4), q(8, -8, -4), q(8, 8, -4), q(-8, 8, -4)], QtGui.QColor(214, 220, 227), OUT, 1.0)
+        pn.poly([q(-8, -8, 3), q(8, -8, 3), q(8, 8, 3), q(-8, 8, 3)], BLUE_F, BLUE, 1.2, dash=True)
+        pn.arrow(q(0, 0, -3), q(0, 0, 2.5), BLUE, 1.4, 2.4)
+    elif name in ("mesh", "mesh_insert", "mesh_repair", "mesh_fill", "remesh", "reduce", "plane_cut",
+                  "mesh_convert", "mesh_inspect"):
+        # faceted dome = mesh body
+        pts = [P(3, 19), P(6, 11), P(12, 7), P(18, 11), P(21, 19)]
+        pn.poly(pts + [P(12, 21)], QtGui.QColor(214, 220, 227), OUT, 1.0)
+        dense = name in ("remesh",)
+        for a, b in ((P(6, 11), P(12, 14)), (P(12, 7), P(12, 14)), (P(18, 11), P(12, 14)), (P(3, 19), P(12, 14)),
+                     (P(21, 19), P(12, 14)), (P(12, 14), P(12, 21))):
+            pn.line(a, b, OUT, 0.7)
+        if dense:
+            for a, b in ((P(9, 9), P(9, 17)), (P(15, 9), P(15, 17)), (P(4.5, 15), P(19.5, 15))):
+                pn.line(a, b, OUT, 0.5)
+        if name == "mesh_insert":
+            pn.arrow(P(20, 1), P(20, 8), GREEN, 1.6, 2.6)
+        elif name == "mesh_repair":
+            pn.circle(P(18, 6), 4, GREEN, 1.0, GREEN)
+            pn.line(P(16.2, 6), P(17.6, 7.6), WHITE, 1.3); pn.line(P(17.6, 7.6), P(20, 4.6), WHITE, 1.3)
+        elif name == "mesh_fill":
+            pn.poly([P(9, 12), P(15, 12), P(13, 16), P(11, 16)], QtGui.QColor(56, 158, 72, 200), GREEN, 1.0)
+        elif name == "reduce":
+            pn.arrow(P(20, 2), P(20, 9), ORANGE, 1.6, 2.6)
+        elif name == "plane_cut":
+            pn.poly([P(1, 13), P(23, 9), P(23, 12), P(1, 16)], QtGui.QColor(255, 183, 77, 150), ORANGE, 1.0)
+        elif name == "mesh_convert":
+            pn.arrow(P(13, 4), P(21, 4), BLUE, 1.5, 2.6)
+        elif name == "mesh_inspect":
+            pn.circle(P(17, 7), 3.6, OUT, 1.6, WHITE)
+            pn.line(P(19.5, 9.5), P(22.5, 12.5), OUT, 2.0)
+    elif name == "scripts":
+        pn.poly([P(4, 4), P(20, 4), P(20, 20), P(4, 20)], WHITE, OUT, 1.0)
+        pn.line(P(7, 9), P(10, 12), BLUE, 1.6); pn.line(P(10, 12), P(7, 15), BLUE, 1.6)
+        pn.line(P(12, 15.5), P(17, 15.5), OUT, 1.4)
+    elif name == "addins":
+        for (x, y), col in (((4, 4), BLUE), ((13, 4), GREEN), ((4, 13), ORANGE)):
+            pn.poly([P(x, y), P(x + 7, y), P(x + 7, y + 7), P(x, y + 7)], col, col, 1.0)
+        pn.line(P(16.5, 13), P(16.5, 21), OUT, 2.0)
+        pn.line(P(12.5, 17), P(20.5, 17), OUT, 2.0)
+    elif name == "preferences":
         c = P(12, 12)
-        for dx, dy in ((0, -9), (0, 9), (-9, 0), (9, 0)):
-            pn.arrow(c, P(12 + dx, 12 + dy), BLUE, 1.5, 2.8)
-        pn.circle(c, 2.0, OUT, 1.0, WHITE)
+        for k in range(8):
+            a = math.radians(k * 45)
+            pn.line(P(12 + 6.5 * math.cos(a), 12 + 6.5 * math.sin(a)), P(12 + 9.5 * math.cos(a), 12 + 9.5 * math.sin(a)),
+                    OUT, 2.6)
+        pn.circle(c, 7.0, OUT, 1.4, QtGui.QColor(214, 220, 227))
+        pn.circle(c, 2.6, OUT, 1.2, WHITE)
+    elif name == "rib":
+        q = lambda a, b, c: iso(a, b, c, 12, 16)
+        pn.box(-8, -8, -6, 16, 16, 3, ox=12, oy=16)
+        pn.box(-8, -8, -3, 3, 16, 8, ox=12, oy=16)
+        pn.poly([q(-5, -1, -3), q(-5, -1, 4.5), q(7, -1, -3)], BLUE_F, BLUE, 1.3)
+    elif name == "web":
+        q = lambda a, b, c: iso(a, b, c)
+        pn.box(-8, -8, -6, 16, 16, 3)
+        for a, b in (((-7, -1), (7, -1)), ((-1, -7), (-1, 7))):
+            pn.poly([q(a[0], a[1], -3), q(b[0], b[1], -3), q(b[0], b[1], 3), q(a[0], a[1], 3)], BLUE_F, BLUE, 1.2)
+    elif name == "thread":
+        pn.poly([P(8, 3), P(16, 3), P(16, 21), P(8, 21)], QtGui.QColor(214, 220, 227), OUT, 1.0)
+        for y in range(5, 21, 3):
+            pn.line(P(8, y + 1.5), P(16, y), BLUE, 1.3)
+    elif name == "zebra":
+        pn.circle(P(12, 12), 9, OUT, 1.0, WHITE)
+        p.save()
+        clip = QtGui.QPainterPath(); clip.addEllipse(P(12, 12), 8.5, 8.5); p.setClipPath(clip)
+        for k in range(-3, 4):
+            path = QtGui.QPainterPath(P(0, 12 + k * 4.2))
+            path.cubicTo(P(8, 9 + k * 4.2), P(16, 15 + k * 4.2), P(24, 12 + k * 4.2))
+            p.setPen(QtGui.QPen(QtGui.QColor(30, 30, 30), 1.8)); p.setBrush(Qt.BrushStyle.NoBrush); p.drawPath(path)
+        p.restore()
+    elif name == "draft_analysis":
+        q = lambda a, b, c: iso(a, b, c)
+        pn.box(-7, -7, -6, 14, 14, 11, top=QtGui.QColor(102, 187, 106), side=QtGui.QColor(239, 83, 80),
+               dark=QtGui.QColor(253, 216, 53))
+        pn.arrow(q(0, 0, 5), q(0, 0, 11), OUT, 1.4, 2.4)
     elif name == "appearance":
         pn.circle(P(12, 12), 8.5, OUT, 1.0, QtGui.QColor(240, 240, 240))
         for (x, y), col in (((8, 9), QtGui.QColor(229, 57, 53)), ((12, 6.5), QtGui.QColor(253, 216, 53)),
@@ -461,7 +589,17 @@ COMMAND_ICONS = {
     "PartDesign_Boolean": "combine", "PartDesign_Plane": "plane", "PartDesign_Line": "axis",
     "PartDesign_Point": "point", "PartDesign_Body": "new_body", "Std_Part": "part", "Std_Measure": "measure",
     "Std_Import": "insert", "Std_BoxSelection": "select", "Std_TransformManip": "move",
-    "Std_SetAppearance": "appearance",
+    "Std_SetAppearance": "appearance", "Std_Placement": "move", "Part_Scale": "scale", "Std_Alignment": "align",
+    "Part_Slice": "split", "Part_SliceApart": "split", "Assembly_CreateJointFixed": "joint",
+    "Assembly_CreateJointRevolute": "joint",
+    "Part_Extrude": "extrude", "Part_Revolve": "revolve", "Part_Loft": "loft", "Part_Sweep": "sweep",
+    "Surface_Filling": "patch", "Surface_ExtendFace": "extend", "Part_Thickness": "thicken", "Part_Offset": "offset",
+    "Part_DatumPlane": "plane", "Part_DatumLine": "axis", "Part_DatumPoint": "point",
+    "Mesh_FromPartShape": "mesh", "Mesh_Import": "mesh_insert", "Mesh_HarmonizeNormals": "mesh_repair",
+    "Mesh_FillupHoles": "mesh_fill", "Mesh_RemeshGmsh": "remesh", "Mesh_Decimating": "reduce",
+    "Mesh_TrimByPlane": "plane_cut", "Part_ShapeFromMesh": "mesh_convert", "Mesh_EvaluateSolid": "mesh_inspect",
+    "Std_DlgMacroExecute": "scripts", "Std_AddonMgr": "addins", "Std_DlgPreferences": "preferences",
+    "fl:Rib": "rib", "fl:Web": "web", "fl:Thread": "thread", "fl:Zebra": "zebra", "fl:DraftAnalysis": "draft_analysis",
     "Sketcher_CreateLine": "sk_line", "Sketcher_CreateRectangle": "sk_rectangle",
     "Sketcher_CreateCircle": "sk_circle", "Sketcher_CreateArc": "sk_arc", "Sketcher_CreatePolyline": "sk_polyline",
     "Sketcher_CreateSlot": "sk_slot", "Sketcher_CreateRegularPolygon": "sk_polygon",
@@ -485,7 +623,7 @@ TYPE_ICONS = {
     "PartDesign::PolarPattern": "pattern_polar", "PartDesign::Mirrored": "mirror", "PartDesign::Fillet": "fillet",
     "PartDesign::Chamfer": "chamfer", "PartDesign::Thickness": "shell", "PartDesign::Draft": "draft",
     "PartDesign::Boolean": "combine", "PartDesign::Plane": "plane", "PartDesign::Line": "axis",
-    "PartDesign::Point": "point",
+    "PartDesign::Point": "point", "PartDesign::SubtractiveHelix": "thread",
 }
 
 

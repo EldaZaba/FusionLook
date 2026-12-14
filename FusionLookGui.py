@@ -45,6 +45,11 @@ try:
 except Exception:  # profiles (regions) are optional
     _prof = None
 
+try:
+    import FusionLookFeatures as _feat
+except Exception:  # Rib / Web / Thread are optional
+    _feat = None
+
 
 def nice_icon(name, fallback=None):
     """Our flat icon for a command (if the icon set is on), else the fallback."""
@@ -345,8 +350,9 @@ SOLID_TAB = [
                                 "Sketcher_ValidateSketch"]), "|",
               "fl:Extrude", "PartDesign_Revolution", "PartDesign_AdditivePipe", "fl:Loft",
               "PartDesign_AdditiveLoft", "|",
-              "PartDesign_Hole", "PartDesign_AdditiveHelix", "PartDesign_InvoluteGear", "PartDesign_Sprocket",
-              "PartDesign_WizardShaft", "|",
+              "fl:Rib", "fl:Web", "|",
+              "PartDesign_Hole", "fl:Thread", "PartDesign_AdditiveHelix", "PartDesign_InvoluteGear",
+              "PartDesign_Sprocket", "PartDesign_WizardShaft", "|",
               "PartDesign_CompPrimitiveAdditive:Primitives",
               "PartDesign_CompPrimitiveSubtractive:Primitives (cut)", "Part_Primitives", "|",
               ("Pattern", ["PartDesign_LinearPattern", "PartDesign_PolarPattern", "PartDesign_MultiTransform"]),
@@ -355,7 +361,8 @@ SOLID_TAB = [
                                 "PartDesign_SubtractivePipe", "PartDesign_SubtractiveHelix"]),
               ("Classic Features", ["PartDesign_Pad", "PartDesign_Pocket", "PartDesign_AdditiveLoft"])])),
     ("MODIFY", dict(
-        big=["fl:PressPull", "PartDesign_Fillet", "PartDesign_Chamfer", "PartDesign_Thickness", "PartDesign_Boolean"],
+        big=["fl:PressPull", "PartDesign_Fillet", "PartDesign_Chamfer", "PartDesign_Thickness", "PartDesign_Boolean",
+             "Std_TransformManip"],
         menu=["fl:PressPull", "PartDesign_Fillet", "PartDesign_Chamfer", "PartDesign_Thickness", "PartDesign_Draft",
               "Part_Scale", "|",
               "PartDesign_Boolean", ("Split Body", ["Part_Slice", "Part_SliceApart", "Part_BooleanFragments",
@@ -388,7 +395,7 @@ SOLID_TAB = [
     ("INSPECT", dict(
         big=["Std_Measure"],
         menu=["Std_Measure", "Std_MassProperties", "fl:Interference", "Part_CheckGeometry", "|",
-              "Part_SectionCut", "Std_ToggleClipPlane", "|",
+              "Part_SectionCut", "Std_ToggleClipPlane", "|", "fl:Zebra", "fl:DraftAnalysis", "|",
               "Inspection_VisualInspection", "Materials_InspectMaterial", "Std_RandomColor", "|",
               "Std_SceneInspector", "Std_DependencyGraph"])),
     ("INSERT", dict(
@@ -2583,6 +2590,9 @@ class SnapMarker(QtWidgets.QWidget):
                 p.drawLine(QtCore.QPointF(c, c + 3), QtCore.QPointF(c, c + 6))
                 p.setBrush(blue)
                 p.drawEllipse(QtCore.QPointF(c, c), 2.2, 2.2)
+            elif self.kind == "edge":
+                p.drawLine(QtCore.QPointF(c - 4.5, c - 4.5), QtCore.QPointF(c + 4.5, c + 4.5))
+                p.drawLine(QtCore.QPointF(c - 4.5, c + 4.5), QtCore.QPointF(c + 4.5, c - 4.5))
             elif self.kind == "origin":
                 p.drawEllipse(QtCore.QPointF(c, c), 6, 6)
                 p.setBrush(blue)
@@ -2673,8 +2683,10 @@ class SketchSnapper(object):
         mkey = (doc.Name, sk.Name)
         c = getattr(self, "_mcache", None)
         if c is not None and c[0] == mkey and time.time() - c[1] < 1.5:
+            self._medges = c[3]
             return c[2]
         out = []
+        self._medges = []
         try:
             gpl = sk.getGlobalPlacement()
             inv = gpl.inverse()
@@ -2712,15 +2724,17 @@ class SketchSnapper(object):
                             m = (a + b) * 0.5
                             if abs(inv.multVec(a).z) < tol and abs(inv.multVec(b).z) < tol:
                                 out.append((m, "mid", (obj.Name, "Edge%d" % (i + 1), "mid") if linkable else None))
+                                self._medges.append((e, (obj.Name, "Edge%d" % (i + 1), "edge") if linkable else None))
                         elif tn == "Part::GeomCircle":
                             cc = cv.Center
                             if abs(inv.multVec(cc).z) < tol and abs(abs(gpl.Rotation.multVec(App.Vector(0, 0, 1)).dot(cv.Axis)) - 1) < 1e-6:
                                 out.append((cc, "center", (obj.Name, "Edge%d" % (i + 1), "center") if linkable else None))
+                                self._medges.append((e, (obj.Name, "Edge%d" % (i + 1), "edge") if linkable else None))
                     except Exception:
                         continue
         except Exception:
             out = []
-        self._mcache = (mkey, time.time(), out)
+        self._mcache = (mkey, time.time(), out, list(self._medges))
         return out
 
     def remember_model_click(self, sk, q_ref):
@@ -2760,6 +2774,8 @@ class SketchSnapper(object):
                 gi, pos = hit
                 if kind == "mid":
                     c = Sketcher.Constraint("Symmetric", ext, 1, ext, 2, gi, pos)
+                elif kind == "edge":
+                    c = Sketcher.Constraint("PointOnObject", gi, pos, ext)
                 else:
                     c = Sketcher.Constraint("Coincident", gi, pos, ext, 1 if kind == "end" else 3)
                 sk.addConstraint(c)
@@ -2805,6 +2821,10 @@ class SketchSnapper(object):
                     if kind == "center" and t in ("Part::GeomCircle", "Part::GeomArcOfCircle") and \
                             math.hypot(g.Center.x - lp.x, g.Center.y - lp.y) < 1e-6:
                         return -k - 1
+                    if kind == "edge" and t != "Part::GeomPoint":
+                        import Part
+                        if g.toShape().distToShape(Part.Vertex(App.Vector(lp.x, lp.y, 0)))[0] < 1e-4:
+                            return -k - 1
                 except Exception:
                     continue
             return None
@@ -2872,6 +2892,30 @@ class SketchSnapper(object):
             if d < bestd:
                 best, bestd, bestpt = (q, kind), d, pt
         self.last_model = None
+        if best is None and near is not None and P().GetBool("SnapToModel", True):
+            # Fusion also snaps anywhere along model edges in the sketch plane
+            import Part
+            X, reach = near
+            vx = Part.Vertex(X)
+            cand = None
+            for e, ref in getattr(self, "_medges", []):
+                try:
+                    d, pairs, _info = e.distToShape(vx)
+                except Exception:
+                    continue
+                if d < reach / 3.0 and (cand is None or d < cand[0]):
+                    cand = (d, pairs[0][0], ref)
+            if cand is not None:
+                pt = cand[1]
+                try:
+                    x, y = v.getPointOnViewport(pt)
+                    q = QtCore.QPointF(x / r, h - y / r)
+                    if math.hypot(q.x() - pos.x(), q.y() - pos.y()) <= self.RADIUS:
+                        best, bestpt = (q, "edge"), pt
+                        if cand[2] is not None:
+                            self._model_refs[(round(pt.x, 5), round(pt.y, 5), round(pt.z, 5))] = cand[2]
+                except Exception:
+                    pass
         if bestpt is not None:
             ref = getattr(self, "_model_refs", {}).get((round(bestpt.x, 5), round(bestpt.y, 5), round(bestpt.z, 5)))
             if ref is not None:
@@ -4997,6 +5041,420 @@ class LoftPanel(object):
         return True
 
 
+# ----------------------------------------------------------------------------------------
+# Rib / Web (thin features) and Thread - Fusion tools FreeCAD does not have
+# ----------------------------------------------------------------------------------------
+
+def _selected_sketch():
+    for o in Gui.Selection.getSelection():
+        if o.isDerivedFrom("Sketcher::SketchObject"):
+            return o
+    gd = Gui.ActiveDocument
+    vp = gd.getInEdit() if gd else None
+    if vp is not None and vp.Object.isDerivedFrom("Sketcher::SketchObject"):
+        sk = vp.Object
+        gd.resetEdit()
+        return sk
+    return None
+
+
+class ThinPanel(object):
+    """Rib or Web with a live preview (one undo step)."""
+
+    def __init__(self, kind, sketch, body):
+        self.kind = kind
+        self.doc = body.Document
+        self._done = False
+        self.doc.openTransaction(kind)
+        make = _feat.make_rib if kind == "Rib" else _feat.make_web
+        self.prof, self.obj = make(body, sketch)
+        mark_aux(self.prof)
+        self.form = QtWidgets.QWidget()
+        self.form.setWindowTitle(kind)
+        lay = QtWidgets.QFormLayout(self.form)
+        lay.addRow("Profile", QtWidgets.QLabel(sketch.Label))
+        self.thick = QtWidgets.QDoubleSpinBox()
+        self.thick.setRange(0.01, 10000)
+        self.thick.setSuffix(" mm")
+        self.thick.setValue(2.0)
+        lay.addRow("Thickness", self.thick)
+        if kind == "Web":
+            self.depth = QtWidgets.QDoubleSpinBox()
+            self.depth.setRange(0.01, 100000)
+            self.depth.setSuffix(" mm")
+            self.depth.setValue(10.0)
+            lay.addRow("Depth", self.depth)
+            self.dir = QtWidgets.QComboBox()
+            self.dir.addItems(["One Side", "Symmetric", "Flip"])
+            lay.addRow("Direction", self.dir)
+            self.depth.valueChanged.connect(self.update)
+            self.dir.currentIndexChanged.connect(self.update)
+        else:
+            self.flip = QtWidgets.QCheckBox("Fill the other side")
+            lay.addRow("Direction", self.flip)
+            self.flip.toggled.connect(self.update)
+        self.thick.valueChanged.connect(self.update)
+        self.msg = QtWidgets.QLabel("")
+        self.msg.setWordWrap(True)
+        lay.addRow(self.msg)
+        self.update()
+
+    def update(self, *a):
+        o, pr = self.obj, self.prof
+        if self.kind == "Web":
+            pr.Thickness = self.thick.value()
+            o.Length = self.depth.value()
+            _feat._symmetric(o, self.dir.currentIndex() == 1)
+            o.Reversed = self.dir.currentIndex() == 2
+        else:
+            o.Length = self.thick.value()
+            pr.Flip = self.flip.isChecked()
+        self.doc.recompute()
+        bad = not o.isValid()
+        self.msg.setText("Nothing to build here - check the sketch%s." % (" or try the other side" if self.kind == "Rib" else "")
+                         if bad else "")
+
+    def getStandardButtons(self):
+        b = QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
+        try:
+            return int(b)
+        except TypeError:
+            return b.value
+
+    def accept(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.commitTransaction()
+        Gui.Control.closeDialog()
+        return True
+
+    def reject(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.abortTransaction()
+        self.doc.recompute()
+        Gui.Control.closeDialog()
+        return True
+
+
+def start_thin(kind):
+    if _feat is None:
+        return
+    if Gui.Control.activeDialog():
+        gd = Gui.ActiveDocument
+        vp = gd.getInEdit() if gd else None
+        if vp is None or not vp.Object.isDerivedFrom("Sketcher::SketchObject"):
+            Gui.getMainWindow().statusBar().showMessage("Finish the current command first", 5000)
+            return
+    sk = _selected_sketch()
+    body = body_of(sk) if sk is not None else None
+    if sk is None or body is None:
+        QtWidgets.QMessageBox.information(Gui.getMainWindow(), kind,
+                                          "Select a sketch in a body first (%s)." % (
+                                              "an open curve between two walls of the part" if kind == "Rib"
+                                              else "lines or curves for the walls"))
+        return
+    try:
+        Gui.Control.showDialog(ThinPanel(kind, sk, body))
+    except Exception:
+        warn_exc(kind.lower())
+
+
+def _selected_cylinder():
+    for sx in Gui.Selection.getSelectionEx("", 0):
+        for sub in (sx.SubElementNames or []):
+            leaf = sub.split(".")[-1]
+            if not leaf.startswith("Face"):
+                continue
+            target = sx.Object.getSubObject(sub, 1) if "." in sub else sx.Object
+            if target is None:
+                target = sx.Object
+            if target.isDerivedFrom("PartDesign::Body"):
+                target = target.Tip
+            try:
+                f = target.Shape.getElement(leaf)
+                if "Cylinder" in f.Surface.TypeId:
+                    return target, leaf
+            except Exception:
+                continue
+    return None, None
+
+
+class ThreadPanel(object):
+    def __init__(self, obj, sub, body):
+        self.doc = body.Document
+        self.body, self.src, self.sub = body, obj, sub
+        self._done = False
+        start, axis, r, flen, hole = _feat.cylinder_info(obj, sub)
+        nom, p = _feat.iso_size(2 * r, internal=hole)
+        self.hole = hole
+        self.doc.openTransaction("Thread")
+        self.form = QtWidgets.QWidget()
+        self.form.setWindowTitle("Thread")
+        lay = QtWidgets.QFormLayout(self.form)
+        lay.addRow("Type", QtWidgets.QLabel("ISO Metric profile, %s" % ("internal (hole)" if hole else "external")))
+        self.size = QtWidgets.QComboBox()
+        for n, pp in _feat.ISO_COARSE:
+            self.size.addItem("M%g x %g" % (n, pp), (n, pp))
+        self.size.setCurrentIndex([n for n, pp in _feat.ISO_COARSE].index(nom))
+        lay.addRow("Size", self.size)
+        self.pitch = QtWidgets.QDoubleSpinBox()
+        self.pitch.setRange(0.1, 10)
+        self.pitch.setDecimals(2)
+        self.pitch.setSuffix(" mm")
+        self.pitch.setValue(p)
+        lay.addRow("Pitch", self.pitch)
+        self.length = QtWidgets.QDoubleSpinBox()
+        self.length.setRange(0.1, 100000)
+        self.length.setSuffix(" mm")
+        self.length.setValue(flen)
+        lay.addRow("Length", self.length)
+        note = QtWidgets.QLabel("Modelled thread (FreeCAD helix). The face diameter is not changed.")
+        note.setWordWrap(True)
+        lay.addRow(note)
+        self.size.currentIndexChanged.connect(lambda i: self.pitch.setValue(self.size.itemData(i)[1]))
+        self.pitch.valueChanged.connect(self.update)
+        self.length.valueChanged.connect(self.update)
+        self.helix = None
+        self.build()
+
+    def build(self):
+        self.helix, nom, p = _feat.make_thread(self.body, self.src, self.sub, self.pitch.value(), self.length.value())
+        try:
+            prof = self.helix.Profile
+            mark_aux(prof[0] if isinstance(prof, (tuple, list)) else prof)   # one Thread item on the timeline
+        except Exception:
+            pass
+        self.doc.recompute()
+
+    def update(self, *a):
+        if self.helix is None:
+            return
+        self.helix.Pitch = self.pitch.value()
+        self.helix.Height = self.length.value()
+        self.doc.recompute()
+
+    def getStandardButtons(self):
+        b = QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
+        try:
+            return int(b)
+        except TypeError:
+            return b.value
+
+    def accept(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.commitTransaction()
+        Gui.Control.closeDialog()
+        return True
+
+    def reject(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.abortTransaction()
+        self.doc.recompute()
+        Gui.Control.closeDialog()
+        return True
+
+
+def start_thread():
+    if _feat is None:
+        return
+    obj, sub = _selected_cylinder()
+    body = body_of(obj) if obj is not None else None
+    if obj is None or body is None:
+        QtWidgets.QMessageBox.information(Gui.getMainWindow(), "Thread",
+                                          "Select a cylindrical face of a body (a shaft or a hole).")
+        return
+    try:
+        Gui.Control.showDialog(ThreadPanel(obj, sub, body))
+    except Exception:
+        warn_exc("thread")
+
+
+class AnalysisOverlay(object):
+    """Inspect > Zebra / Draft analysis drawn over the visible solids (nothing is changed in the
+    document). Rebuilt when the model changes."""
+    NAME = "FusionLookAnalysis"
+
+    def __init__(self):
+        self.mode = None
+        self._sig = None
+
+    def set_mode(self, mode):
+        self.mode = mode
+        for k, other in (("zebra", "fl:DraftAnalysis"), ("draft", "fl:Zebra")):
+            if mode == k:
+                a = _fl_actions.get(other)
+                if a is not None and a.isChecked():
+                    a.blockSignals(True)
+                    a.setChecked(False)
+                    a.blockSignals(False)
+        self._sig = None
+        self.refresh()
+
+    def _solids(self, doc):
+        out = []
+        for o in doc.Objects:
+            try:
+                if o.ViewObject is None or not o.ViewObject.Visibility:
+                    continue
+                if o.isDerivedFrom("PartDesign::Body") or (o.isDerivedFrom("Part::Feature") and body_of(o) is None
+                                                           and o.Shape.Solids and not o.isDerivedFrom("Part::Datum")):
+                    if not o.Shape.isNull():
+                        out.append(o)
+            except Exception:
+                pass
+        return out
+
+    def _clear(self, v):
+        try:
+            sg = v.getSceneGraph()
+            for i in range(sg.getNumChildren() - 1, -1, -1):
+                if sg.getChild(i).getName().getString() == self.NAME:
+                    sg.removeChild(i)
+        except Exception:
+            pass
+
+    def refresh(self):
+        gd = Gui.ActiveDocument
+        if gd is None:
+            return
+        v = gd.ActiveView
+        doc = gd.Document
+        if self.mode is None:
+            self._clear(v)
+            self._sig = None
+            return
+        solids = self._solids(doc)
+        sig = (self.mode, doc.Name, tuple((o.Name, o.Shape.hashCode()) for o in solids))
+        if sig == self._sig:
+            return
+        self._sig = sig
+        self._clear(v)
+        from pivy import coin
+        root = coin.SoSeparator()
+        root.setName(self.NAME)
+        ps = coin.SoPickStyle()
+        ps.style = coin.SoPickStyle.UNPICKABLE
+        po = coin.SoPolygonOffset()
+        po.factor = -1.0
+        po.units = -1.0
+        root.addChild(ps)
+        root.addChild(po)
+        try:
+            if self.mode == "zebra":
+                self._zebra(root, solids, coin)
+            else:
+                self._draft(root, solids, coin)
+        except Exception:
+            warn_exc("analysis")
+        v.getSceneGraph().addChild(root)
+
+    @staticmethod
+    def _mesh(shape):
+        import MeshPart
+        d = max(0.02, shape.BoundBox.DiagonalLength / 800.0)
+        return MeshPart.meshFromShape(Shape=shape, LinearDeflection=d, AngularDeflection=0.15, Relative=False)
+
+    def _zebra(self, root, solids, coin):
+        lm = coin.SoLightModel()
+        lm.model = coin.SoLightModel.BASE_COLOR
+        root.addChild(lm)
+        tex = coin.SoTexture2()
+        w, h = 4, 128
+        data = bytearray()
+        for y in range(h):
+            c = 255 if (y // 8) % 2 == 0 else 20
+            data += bytes([c]) * w
+        tex.image.setValue(coin.SbVec2s(w, h), 1, bytes(data))
+        tex.model = coin.SoTexture2.REPLACE
+        root.addChild(tex)
+        root.addChild(coin.SoTextureCoordinateEnvironment())
+        for o in solids:
+            # per face, with exact surface normals: no averaging across sharp edges
+            pts, nrm, idx = [], [], []
+            dev = max(0.01, o.Shape.BoundBox.DiagonalLength / 1500.0)
+            for f in o.Shape.Faces:
+                try:
+                    vs, tris = f.tessellate(dev)
+                except Exception:
+                    continue
+                base = len(pts)
+                for p in vs:
+                    try:
+                        uv = f.Surface.parameter(p)
+                        n = f.normalAt(uv[0], uv[1])
+                    except Exception:
+                        n = App.Vector(0, 0, 1)
+                    pts.append((p.x, p.y, p.z))
+                    nrm.append((n.x, n.y, n.z))
+                for a, b, c in tris:
+                    idx += [base + a, base + b, base + c, -1]
+            if not pts:
+                continue
+            sep = coin.SoSeparator()
+            co = coin.SoCoordinate3()
+            co.point.setValues(0, len(pts), pts)
+            nm = coin.SoNormal()
+            nm.vector.setValues(0, len(nrm), nrm)
+            nb = coin.SoNormalBinding()
+            nb.value = coin.SoNormalBinding.PER_VERTEX_INDEXED
+            fs = coin.SoIndexedFaceSet()
+            fs.coordIndex.setValues(0, len(idx), idx)
+            fs.normalIndex.setValues(0, len(idx), idx)
+            for n in (co, nm, nb, fs):
+                sep.addChild(n)
+            root.addChild(sep)
+
+    def _draft(self, root, solids, coin):
+        pull = App.Vector(0, 0, 1)
+        lim = math.sin(math.radians(P().GetFloat("DraftAnalysisAngle", 1.0)))
+        groups = {"pos": [], "neg": [], "zero": []}
+        for o in solids:
+            for f in o.Shape.Faces:
+                try:
+                    u0, u1, v0, v1 = f.ParameterRange
+                    n = f.normalAt((u0 + u1) / 2.0, (v0 + v1) / 2.0)     # already follows the face orientation
+                    k = n.dot(pull)
+                    groups["pos" if k > lim else "neg" if k < -lim else "zero"].append(f)
+                except Exception:
+                    continue
+        colors = {"pos": (0.30, 0.75, 0.35), "neg": (0.90, 0.25, 0.22), "zero": (0.98, 0.82, 0.20)}
+        for key, faces in groups.items():
+            pts, idx = [], []
+            for f in faces:
+                try:
+                    vs, tris = f.tessellate(max(0.02, f.BoundBox.DiagonalLength / 300.0))
+                except Exception:
+                    continue
+                base = len(pts)
+                pts += [(p.x, p.y, p.z) for p in vs]
+                for a, b, c in tris:
+                    idx += [base + a, base + b, base + c, -1]
+            if not pts:
+                continue
+            sep = coin.SoSeparator()
+            m = coin.SoMaterial()
+            m.diffuseColor = colors[key]
+            co = coin.SoCoordinate3()
+            co.point.setValues(0, len(pts), pts)
+            fs = coin.SoIndexedFaceSet()
+            fs.coordIndex.setValues(0, len(idx), idx)
+            sh = coin.SoShapeHints()
+            sh.vertexOrdering = coin.SoShapeHints.UNKNOWN_ORDERING
+            for n in (m, sh, co, fs):
+                sep.addChild(n)
+            root.addChild(sep)
+
+
+_analysis = AnalysisOverlay()
+
+
 def start_loft():
     try:
         if Gui.Control.activeDialog():
@@ -5100,6 +5558,29 @@ def fl_action(key):
         a = QAction(nice_icon("fl:Home", make_icon("gear")), "Home", mw)
         a.setToolTip("<b>Home</b><br>Recent designs, projects and examples.")
         a.triggered.connect(lambda: show_home(True))
+    elif key == "fl:Rib":
+        a = QAction(nice_icon("fl:Rib", cmd_icon("PartDesign_Pad")), "Rib", mw)
+        a.setToolTip("<b>Rib</b><br>Select a sketch with an open curve between two walls: a thin support fills the gap.")
+        a.triggered.connect(lambda: start_thin("Rib"))
+    elif key == "fl:Web":
+        a = QAction(nice_icon("fl:Web", cmd_icon("PartDesign_Pad")), "Web", mw)
+        a.setToolTip("<b>Web</b><br>Select a sketch: thin walls are built along its curves.")
+        a.triggered.connect(lambda: start_thin("Web"))
+    elif key == "fl:Thread":
+        a = QAction(nice_icon("fl:Thread", cmd_icon("PartDesign_Hole")), "Thread", mw)
+        a.setToolTip("<b>Thread</b><br>Select a cylindrical face (shaft or hole): a modelled ISO metric thread.")
+        a.triggered.connect(start_thread)
+    elif key == "fl:Zebra":
+        a = QAction(nice_icon("fl:Zebra", cmd_icon("Part_CheckGeometry")), "Zebra Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Zebra Analysis</b><br>Reflection stripes on the bodies show how smoothly surfaces meet.")
+        a.toggled.connect(lambda on: _analysis.set_mode("zebra" if on else None))
+    elif key == "fl:DraftAnalysis":
+        a = QAction(nice_icon("fl:DraftAnalysis", cmd_icon("PartDesign_Draft")), "Draft Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Draft Analysis</b><br>Faces coloured by their draft against the Z direction: "
+                     "green positive, red negative, yellow less than 1 degree.")
+        a.toggled.connect(lambda on: _analysis.set_mode("draft" if on else None))
     elif key == "fl:Interference":
         a = QAction(nice_icon("fl:Interference", cmd_icon("Part_CheckGeometry")), "Interference", mw)
         a.setToolTip("<b>Interference</b><br>Find where bodies overlap. Select bodies first, or check all visible ones.")
@@ -7604,6 +8085,8 @@ class Controller(QtCore.QObject):
         try:
             if heavy:
                 self._manage_window_bits(show_bar)
+                if _analysis.mode is not None:
+                    _analysis.refresh()
         except Exception:
             warn_exc("window")
         try:

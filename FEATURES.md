@@ -24,9 +24,9 @@ partly · **✗** FreeCAD has no equivalent yet
 | Extrude (Join / Cut / Intersect / New Body) | Extrude with live drag | ✓ |
 | Revolve, Sweep | PartDesign Revolution, Additive Pipe | ✓ |
 | Loft | Loft (click faces or profiles in order) | ✓ |
-| Rib, Web | – | ✗ |
+| Rib, Web | Rib, Web (profile + Pad, editable) | ✓ |
 | Emboss | – (sketch text can be extruded) | ◐ |
-| Hole, Thread | Hole (with modelled threads); external thread via Helix | ◐ |
+| Hole, Thread | Hole (with modelled threads), Thread (modelled ISO metric, shafts and holes) | ✓ |
 | Box, Cylinder, Sphere, Torus, Coil | PartDesign primitives, Additive Helix | ✓ |
 | Pipe | Additive Pipe with a circle profile | ◐ |
 | Rectangular / Circular Pattern | Linear Pattern, Polar Pattern, MultiTransform | ✓ |
@@ -52,7 +52,8 @@ partly · **✗** FreeCAD has no equivalent yet
 | Measure, Center of Mass | Measure, Mass Properties | ✓ |
 | Interference | Interference | ✓ |
 | Section Analysis | Section Cut, Clipping Plane | ✓ |
-| Zebra, Curvature Map, Draft Analysis, Accessibility, Minimum Radius, Isocurve | – | ✗ |
+| Zebra, Draft Analysis | Zebra Analysis, Draft Analysis | ✓ |
+| Curvature Map, Accessibility, Minimum Radius, Isocurve | – | ✗ |
 | Curvature Comb | B-spline curvature comb in sketches | ◐ |
 | Display Component Colors | Random colour | ✓ |
 | Insert Derive | SubShapeBinder | ✓ |
@@ -82,7 +83,7 @@ partly · **✗** FreeCAD has no equivalent yet
 | Project / Include, Intersect | Projection / External, Intersection, Carbon Copy | ✓ |
 | Sketch on a face projects its edges | automatic | ✓ |
 | Auto project edges on reference (snap to model corners, mid points, centres) | automatic, point tied to the projected element | ✓ |
-| Snap to a point anywhere on a model edge | only on projected edges | ◐ |
+| Snap to a point anywhere on a model edge | yes, tied to the projected edge | ✓ |
 | Profiles: closed regions incl. projected geometry, shaded, pick to extrude | Profiles shaded while sketching, hover/click in the canvas, Extrude adds/removes profiles | ✓ |
 | Project to Surface | Part Projection on Surface (outside the sketch) | ◐ |
 | Sketch Dimension (all kinds) | Dimension, horizontal, vertical, radius, diameter, angle, lock | ✓ |

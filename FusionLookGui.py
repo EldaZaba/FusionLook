@@ -40,6 +40,11 @@ try:
 except Exception:  # icon module is optional
     _icons = None
 
+try:
+    import FusionLookProfile as _prof
+except Exception:  # profiles (regions) are optional
+    _prof = None
+
 
 def nice_icon(name, fallback=None):
     """Our flat icon for a command (if the icon set is on), else the fallback."""
@@ -2571,8 +2576,167 @@ class SketchSnapper(object):
                 add_geo(g)
         except Exception:
             pass
+        # model geometry in the sketch plane (Fusion snaps to the model too)
+        self._model_refs = {}
+        if P().GetBool("SnapToModel", True):
+            for gp, kind, ref in self._model_points(sk):
+                pts.append((gp, kind))
+                self._model_refs[(round(gp.x, 5), round(gp.y, 5), round(gp.z, 5))] = ref
         self._pts, self._pts_key, self._stamp = pts, key, now
         return pts
+
+    def _model_points(self, sk):
+        """Vertices, edge mid points and circle centres of visible solids lying in the sketch
+        plane -> [(global point, kind, (object, subelement, kind) or None)]."""
+        import time
+        doc = sk.Document
+        mkey = (doc.Name, sk.Name)
+        c = getattr(self, "_mcache", None)
+        if c is not None and c[0] == mkey and time.time() - c[1] < 1.5:
+            return c[2]
+        out = []
+        try:
+            gpl = sk.getGlobalPlacement()
+            inv = gpl.inverse()
+            my_body = body_of(sk)
+            srcs = []
+            for o in doc.Objects:
+                try:
+                    if o.isDerivedFrom("PartDesign::Body"):
+                        if o.ViewObject is not None and o.ViewObject.Visibility and o.Tip is not None:
+                            srcs.append((o.Tip, o.Shape, o == my_body or my_body is None))
+                    elif o.isDerivedFrom("Part::Feature") and body_of(o) is None and not o.isDerivedFrom("Part::Datum") \
+                            and not o.isDerivedFrom("Sketcher::SketchObject") and o.ViewObject is not None \
+                            and o.ViewObject.Visibility and o.Shape.Solids:
+                        srcs.append((o, o.Shape, my_body is None))
+                except Exception:
+                    continue
+            span = 1.0
+            for obj, shp, linkable in srcs:
+                span = max(span, shp.BoundBox.DiagonalLength)
+            tol = 1e-6 * span
+            for obj, shp, linkable in srcs:
+                verts = shp.Vertexes
+                if len(verts) > 4000:
+                    continue
+                for i, vx in enumerate(verts):
+                    lp = inv.multVec(vx.Point)
+                    if abs(lp.z) < tol:
+                        out.append((vx.Point, "end", (obj.Name, "Vertex%d" % (i + 1), "end") if linkable else None))
+                for i, e in enumerate(shp.Edges):
+                    try:
+                        cv = e.Curve
+                        tn = cv.TypeId
+                        if tn == "Part::GeomLine":
+                            a, b = e.Vertexes[0].Point, e.Vertexes[-1].Point
+                            m = (a + b) * 0.5
+                            if abs(inv.multVec(a).z) < tol and abs(inv.multVec(b).z) < tol:
+                                out.append((m, "mid", (obj.Name, "Edge%d" % (i + 1), "mid") if linkable else None))
+                        elif tn == "Part::GeomCircle":
+                            cc = cv.Center
+                            if abs(inv.multVec(cc).z) < tol and abs(abs(gpl.Rotation.multVec(App.Vector(0, 0, 1)).dot(cv.Axis)) - 1) < 1e-6:
+                                out.append((cc, "center", (obj.Name, "Edge%d" % (i + 1), "center") if linkable else None))
+                    except Exception:
+                        continue
+        except Exception:
+            out = []
+        self._mcache = (mkey, time.time(), out)
+        return out
+
+    def remember_model_click(self, sk, q_ref):
+        lst = self.__dict__.setdefault("_mtargets", [])
+        lst.append(q_ref)
+        del lst[:-30]
+
+    def fix_model_refs(self):
+        """Fusion "auto project edges on reference": a point placed on a model vertex, edge mid point
+        or circle centre gets that model geometry projected and is tied to it."""
+        sk = self.sketch_in_edit()
+        targets = getattr(self, "_mtargets", None)
+        if sk is None or not targets:
+            return 0
+        import Sketcher
+        done = 0
+        for tg in list(targets):
+            skname, lp, ref, tol = tg
+            if skname != sk.Name:
+                continue
+            hit = None
+            for gi, g in enumerate(sk.Geometry):
+                for pos, pt in self._vertices(g):
+                    if math.hypot(pt.x - lp.x, pt.y - lp.y) <= tol:
+                        hit = (gi, pos)
+                        break
+                if hit:
+                    break
+            if hit is None:
+                continue
+            targets.remove(tg)
+            obj, sub, kind = ref
+            try:
+                ext = self._external_for(sk, obj, sub, kind, lp)
+                if ext is None:
+                    continue
+                gi, pos = hit
+                if kind == "mid":
+                    c = Sketcher.Constraint("Symmetric", ext, 1, ext, 2, gi, pos)
+                else:
+                    c = Sketcher.Constraint("Coincident", gi, pos, ext, 1 if kind == "end" else 3)
+                sk.addConstraint(c)
+                done += 1
+            except Exception:
+                warn_exc("project reference")
+        if done:
+            try:
+                sk.Document.recompute()
+            except Exception:
+                pass
+            log_event("tied %d point(s) to the model" % done)
+        return done
+
+    @staticmethod
+    def _vertices(g):
+        t = g.TypeId
+        if t == "Part::GeomLineSegment":
+            return [(1, g.StartPoint), (2, g.EndPoint)]
+        if t in ("Part::GeomCircle", "Part::GeomEllipse"):
+            return [(3, g.Center)]
+        if t == "Part::GeomArcOfCircle":
+            return [(1, g.StartPoint), (2, g.EndPoint), (3, g.Center)]
+        if t == "Part::GeomPoint":
+            return [(1, App.Vector(g.X, g.Y, 0))]
+        return []
+
+    @staticmethod
+    def _external_for(sk, obj, sub, kind, lp):
+        """GeoId of the projected model element (projects it if needed)."""
+        def find():
+            ext = list(sk.ExternalGeo)
+            for k in range(2, len(ext)):
+                g = ext[k]
+                t = g.TypeId
+                try:
+                    if kind == "end" and t == "Part::GeomPoint" and math.hypot(g.X - lp.x, g.Y - lp.y) < 1e-6:
+                        return -k - 1
+                    if kind == "mid" and t == "Part::GeomLineSegment":
+                        m = (g.StartPoint + g.EndPoint) * 0.5
+                        if math.hypot(m.x - lp.x, m.y - lp.y) < 1e-6:
+                            return -k - 1
+                    if kind == "center" and t in ("Part::GeomCircle", "Part::GeomArcOfCircle") and \
+                            math.hypot(g.Center.x - lp.x, g.Center.y - lp.y) < 1e-6:
+                        return -k - 1
+                except Exception:
+                    continue
+            return None
+        e = find()
+        if e is not None:
+            return e
+        try:
+            sk.addExternal(obj, sub)
+            sk.Document.recompute()
+        except Exception:
+            return None
+        return find()
 
     def snapshot(self):
         """Remember the current points (used while dragging: only points that stay put)."""
@@ -2594,6 +2758,7 @@ class SketchSnapper(object):
         h = nav.vp.height()
         r = nav.dpr()
         static = getattr(self, "_static", None) if dragging else None
+        bestpt = None
         for pt, kind in self._points(sk):
             if static is not None and (round(pt.x, 6), round(pt.y, 6), round(pt.z, 6)) not in static:
                 continue
@@ -2607,9 +2772,22 @@ class SketchSnapper(object):
             if kind != "end":
                 d += 1.5
             if d < bestd:
-                best, bestd = (q, kind), d
+                best, bestd, bestpt = (q, kind), d, pt
+        self.last_model = None
+        if bestpt is not None:
+            ref = getattr(self, "_model_refs", {}).get((round(bestpt.x, 5), round(bestpt.y, 5), round(bestpt.z, 5)))
+            if ref is not None:
+                try:
+                    lp = sk.getGlobalPlacement().inverse().multVec(bestpt)
+                    a = v.getPoint(0, 0)
+                    b = v.getPoint(4, 0)
+                    tol = max(1e-6, (App.Vector(*b) - App.Vector(*a)).Length)     # ~4 px
+                    self.last_model = (sk.Name, lp, ref, tol)
+                except Exception:
+                    self.last_model = None
         tool = self.tool_active(nav)
-        self.sync_native(sk, tool)
+        # FreeCAD's own grid snap would pull a click on a model point back onto the grid
+        self.sync_native(sk, tool and best is None)
         if best is None and tool and sketch_snap_get("SnapToGrid"):
             best = self._grid_snap(nav, v, sk, pos, unlimited=True)
         return best
@@ -2625,6 +2803,7 @@ class SketchSnapper(object):
 
     def forget_targets(self):
         self._targets = []
+        self._mtargets = []
 
     def fix_vertices(self):
         targets = getattr(self, "_targets", None)
@@ -2746,6 +2925,420 @@ class SketchSnapper(object):
 
 
 _snapper = SketchSnapper()
+
+
+# ----------------------------------------------------------------------------------------
+# Profiles like Fusion: closed regions of a sketch (with projected model edges) are shaded
+# while sketching; after the sketch they can be picked in the canvas and extruded one by one.
+# ----------------------------------------------------------------------------------------
+
+_region_sel = {"doc": None, "sketch": None, "seeds": []}
+
+
+def region_selection(sk):
+    """Seeds of the regions picked on sketch `sk` (sketch coordinates)."""
+    if sk is not None and _region_sel["doc"] == sk.Document.Name and _region_sel["sketch"] == sk.Name:
+        return list(_region_sel["seeds"])
+    return []
+
+
+def clear_region_selection():
+    _region_sel.update(doc=None, sketch=None, seeds=[])
+
+
+class RegionOverlay(object):
+    """Shaded regions drawn on top of the model (unpickable)."""
+    NAME = "FusionLookRegions"
+
+    def __init__(self):
+        from pivy import coin
+        self.coin = coin
+        self._keys = {}
+
+    def _node(self, v, create=True):
+        coin = self.coin
+        sg = v.getSceneGraph()
+        for i in range(sg.getNumChildren() - 1, -1, -1):
+            c = sg.getChild(i)
+            if c.getName().getString() == self.NAME:
+                return c
+        if not create:
+            return None
+        sep = coin.SoSeparator()
+        sep.setName(self.NAME)
+        t = coin.SoType.fromName("SoSkipBoundingGroup")
+        grp = t.createInstance() if not t.isBad() else coin.SoSeparator()
+        ps = coin.SoPickStyle()
+        ps.style = coin.SoPickStyle.UNPICKABLE
+        lm = coin.SoLightModel()
+        lm.model = coin.SoLightModel.BASE_COLOR
+        po = coin.SoPolygonOffset()
+        po.factor = -2.0
+        po.units = -2.0
+        dyn = coin.SoSeparator()
+        for n in (ps, lm, po, dyn):
+            grp.addChild(n)
+        sep.addChild(grp)
+        sg.addChild(sep)
+        return sep
+
+    def _dyn(self, node):
+        return node.getChild(0).getChild(3)
+
+    def show(self, v, key, items):
+        """items: [(faces in global coordinates, (r, g, b), transparency)]"""
+        vid = id(v)
+        if self._keys.get(vid) == key:
+            return
+        self._keys[vid] = key
+        coin = self.coin
+        try:
+            dyn = self._dyn(self._node(v))
+        except Exception:
+            return
+        dyn.removeAllChildren()
+        for faces, rgb, tr in items:
+            pts, idx = [], []
+            for f in faces:
+                try:
+                    vs, tris = f.tessellate(max(0.01, f.BoundBox.DiagonalLength / 400.0))
+                except Exception:
+                    continue
+                base = len(pts)
+                pts += [(p.x, p.y, p.z) for p in vs]
+                for a, b, c in tris:
+                    idx += [base + a, base + b, base + c, -1]
+            if not pts:
+                continue
+            sep = coin.SoSeparator()
+            m = coin.SoMaterial()
+            m.diffuseColor = rgb
+            m.transparency = tr
+            co = coin.SoCoordinate3()
+            co.point.setValues(0, len(pts), pts)
+            fs = coin.SoIndexedFaceSet()
+            fs.coordIndex.setValues(0, len(idx), idx)
+            for n in (m, co, fs):
+                sep.addChild(n)
+            dyn.addChild(sep)
+
+    def clear(self, v=None):
+        views = [v] if v is not None else [w for _, w in GroundGrid._views(GroundGrid.__new__(GroundGrid))]
+        for w in views:
+            try:
+                if self._keys.get(id(w)) is None:
+                    continue
+                self._keys[id(w)] = None
+                node = self._node(w, create=False)
+                if node is not None:
+                    self._dyn(node).removeAllChildren()
+            except Exception:
+                pass
+
+
+def _global_faces(sk, faces):
+    out = []
+    try:
+        m = sk.getGlobalPlacement().toMatrix()
+        for f in faces:
+            g = f.copy()
+            g.transformShape(m)
+            out.append(g)
+    except Exception:
+        pass
+    return out
+
+
+PROFILE_RGB = (1.0, 0.72, 0.38)      # Fusion: light orange profiles
+PICK_RGB = (0.25, 0.62, 1.0)         # hovered / chosen profile: blue
+
+
+class RegionPicker(object):
+    """Hover and click profiles (regions) of visible sketches; also used by Extrude."""
+
+    def __init__(self):
+        self.overlay = None
+        self.hover = None           # (doc, sketch name, region index)
+        self._press = None
+        self._last = 0.0
+
+    def _ov(self):
+        if self.overlay is None:
+            self.overlay = RegionOverlay()
+        return self.overlay
+
+    @staticmethod
+    def enabled():
+        return _prof is not None and P().GetBool("ProfilePicking", True)
+
+    def candidates(self, doc):
+        ext = _active_extrude()
+        if ext is not None:
+            sk = getattr(ext, "src_sketch", None)
+            return [sk] if sk is not None else []
+        if Gui.Control.activeDialog():
+            return []
+        out = []
+        for o in doc.Objects:
+            try:
+                if o.isDerivedFrom("Sketcher::SketchObject") and o.ViewObject is not None and o.ViewObject.Visibility:
+                    out.append(o)
+            except Exception:
+                pass
+        return out[-30:]
+
+    @staticmethod
+    def _ray(nav, v, pos):
+        x, y = nav.to_inv(pos)
+        p = v.getPoint(x, y)
+        P0 = App.Vector(p[0], p[1], p[2])
+        try:
+            persp = "Perspective" in v.getCameraType()
+        except Exception:
+            persp = False
+        if persp:
+            cp = v.getCameraNode().position.getValue()
+            O = App.Vector(cp[0], cp[1], cp[2])
+            D = P0 - O
+            if D.Length < 1e-12:
+                return None
+            D.normalize()
+            return O, D, (x, y)
+        d = v.getViewDirection()
+        D = App.Vector(d[0], d[1], d[2])
+        D.normalize()
+        return P0, D, (x, y)
+
+    def hit(self, nav, v, pos):
+        """(sketch, region index, sketch-local point) under the cursor, or None."""
+        doc = App.ActiveDocument
+        if doc is None or not self.enabled():
+            return None
+        ray = self._ray(nav, v, pos)
+        if ray is None:
+            return None
+        O, D, xy = ray
+        best = None
+        for sk in self.candidates(doc):
+            try:
+                gpl = sk.getGlobalPlacement()
+                N = gpl.Rotation.multVec(App.Vector(0, 0, 1))
+                den = D.dot(N)
+                if abs(den) < 1e-9:
+                    continue
+                t = (gpl.Base - O).dot(N) / den
+                X = O + D * t
+                loc = gpl.inverse().multVec(X)
+                i = _prof.region_at(sk, loc)
+                if i >= 0 and (best is None or t < best[0]):
+                    best = (t, sk, i, loc)
+            except Exception:
+                continue
+        if best is None:
+            return None
+        t, sk, i, loc = best
+        try:                                   # a solid in front of the sketch wins
+            info = v.getObjectInfo(xy)
+            if info and info.get("Object") and info.get("Object") != sk.Name:
+                q = App.Vector(info["x"], info["y"], info["z"])
+                if (q - O).dot(D) < t - 0.05:
+                    return None
+        except Exception:
+            pass
+        return sk, i, loc
+
+    def redraw(self, v):
+        """Overlay: chosen regions blue, hovered region light blue, Extrude's regions orange."""
+        items, key = [], []
+        ext = _active_extrude()
+        doc = App.ActiveDocument
+        if doc is None:
+            self._ov().clear(v)
+            return
+        if ext is not None and getattr(ext, "src_sketch", None) is not None:
+            sk = ext.src_sketch
+            regs = _prof.regions(sk)
+            chosen = set(ext.region_indices())
+            rest = [f for i, f in enumerate(regs) if i not in chosen]
+            pick = [f for i, f in enumerate(regs) if i in chosen]
+            items.append((_global_faces(sk, rest), PROFILE_RGB, 0.55))
+            items.append((_global_faces(sk, pick), PICK_RGB, 0.35))
+            key.append(("ext", sk.Name, tuple(sorted(chosen)), len(regs), id(regs)))
+        else:
+            sk = doc.getObject(_region_sel["sketch"]) if _region_sel["doc"] == doc.Name and _region_sel["sketch"] else None
+            if sk is not None:
+                idx = sorted(set(_prof.region_at(sk, s) for s in _region_sel["seeds"]) - {-1})
+                regs = _prof.regions(sk)
+                items.append((_global_faces(sk, [regs[i] for i in idx]), PICK_RGB, 0.35))
+                key.append(("sel", sk.Name, tuple(idx), id(regs)))
+        if self.hover is not None:
+            hs = doc.getObject(self.hover[1]) if self.hover[0] == doc.Name else None
+            if hs is not None:
+                regs = _prof.regions(hs)
+                if 0 <= self.hover[2] < len(regs):
+                    items.append((_global_faces(hs, [regs[self.hover[2]]]), PICK_RGB, 0.6))
+                    key.append(("hov", hs.Name, self.hover[2], id(regs)))
+        if not items:
+            self._ov().clear(v)
+        else:
+            self._ov().show(v, tuple(key), items)
+
+    def handle(self, nav, ev):
+        if not self.enabled() or SketchSnapper.sketch_in_edit() is not None:
+            return False
+        ET = QtCore.QEvent.Type
+        t = ev.type()
+        if ev.buttons() & (Qt.MouseButton.MiddleButton | Qt.MouseButton.RightButton):
+            return False
+        v = nav.view()
+        if v is None:
+            return False
+        pos = nav._pos(ev) if hasattr(nav, "_pos") else ev.position()
+        if t == ET.MouseMove and not (ev.buttons() & Qt.MouseButton.LeftButton):
+            import time
+            now = time.time()
+            if now - self._last < 0.03:
+                return False
+            self._last = now
+            h = self.hit(nav, v, pos)
+            hv = (h[0].Document.Name, h[0].Name, h[1]) if h else None
+            if hv != self.hover:
+                self.hover = hv
+                self.redraw(v)
+            return False
+        if t == ET.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+            h = self.hit(nav, v, pos)
+            self._press = (h, pos) if h else None
+            if h is None:
+                if _active_extrude() is None and _region_sel["seeds"] and \
+                        not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
+                    clear_region_selection()
+                    self.redraw(v)
+                return False
+            return True
+        if t == ET.MouseButtonRelease and ev.button() == Qt.MouseButton.LeftButton and self._press is not None:
+            (sk, i, loc), p0 = self._press
+            self._press = None
+            add = bool(ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+            ext = _active_extrude()
+            if ext is not None:
+                ext.toggle_region(loc)
+            else:
+                self.pick(sk, i, loc, add)
+            self.redraw(v)
+            return True
+        return False
+
+    def pick(self, sk, i, loc, add):
+        same = _region_sel["doc"] == sk.Document.Name and _region_sel["sketch"] == sk.Name
+        seeds = list(_region_sel["seeds"]) if (same and add) else []
+        have = [s for s in seeds if _prof.region_at(sk, s) == i]
+        if have:
+            seeds = [s for s in seeds if _prof.region_at(sk, s) != i]
+        elif same and not add and len(_region_sel["seeds"]) == 1 and _prof.region_at(sk, _region_sel["seeds"][0]) == i:
+            seeds = []                                  # click the chosen profile again: deselect
+        else:
+            seeds.append(App.Vector(loc.x, loc.y, 0))
+        if seeds:
+            _region_sel.update(doc=sk.Document.Name, sketch=sk.Name, seeds=seeds)
+            if not add:
+                Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(sk.Document.Name, sk.Name)
+        else:
+            clear_region_selection()
+            Gui.Selection.clearSelection()
+        log_event("profiles %s: %d" % (sk.Name, len(seeds)))
+
+    def tick(self):
+        """Forget the picked profiles when their sketch is no longer selected; shade the
+        regions of the sketch being edited."""
+        doc = App.ActiveDocument
+        if _region_sel["sketch"] and _active_extrude() is None:
+            try:
+                names = [o.Name for o in Gui.Selection.getSelection(_region_sel["doc"])]
+            except Exception:
+                names = []
+            if _region_sel["sketch"] not in names:
+                clear_region_selection()
+                self._redraw_active()
+        sk = SketchSnapper.sketch_in_edit()
+        if sk is not None and self.enabled() and P().GetBool("ShadeProfiles", True):
+            try:
+                v = Gui.ActiveDocument.ActiveView
+                regs = _prof.regions(sk)
+                self._ov().show(v, ("edit", sk.Name, id(regs)), [(_global_faces(sk, regs), PROFILE_RGB, 0.6)])
+                self._edit_view = v
+            except Exception:
+                pass
+        elif getattr(self, "_edit_view", None) is not None:
+            v, self._edit_view = self._edit_view, None
+            try:
+                self._ov().clear(v)
+                self._redraw_active()
+            except Exception:
+                pass
+
+    def _redraw_active(self):
+        try:
+            self.redraw(Gui.ActiveDocument.ActiveView)
+        except Exception:
+            pass
+
+
+_region_picker = RegionPicker()
+
+
+def _active_extrude():
+    try:
+        dlg = Gui.Control.activeDialog() and _extrude_panel[0]
+        return dlg if dlg is not None and not dlg._done else None
+    except Exception:
+        return None
+
+
+_extrude_panel = [None]
+
+
+def auto_project_face(sk):
+    """Fusion: a sketch on a planar face gets the face's edges projected (as references)."""
+    if sk is None or not P().GetBool("AutoProjectFace", True):
+        return 0
+    try:
+        if len(sk.Geometry) or len(sk.ExternalGeo) > 2:
+            return 0
+        sup = getattr(sk, "AttachmentSupport", None)
+        if sup is None:
+            sup = getattr(sk, "Support", None)
+        if not sup or len(sup) != 1:
+            return 0
+        obj, subs = sup[0]
+        subs = [x for x in (subs or []) if x]
+        if len(subs) != 1 or not subs[0].startswith("Face") or not hasattr(obj, "Shape"):
+            return 0
+        if obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("Part::Datum"):
+            return 0
+        shp = obj.Shape
+        face = shp.getElement(subs[0])
+        names = []
+        for e in face.Edges:
+            for j, pe in enumerate(shp.Edges):
+                if pe.isSame(e):
+                    names.append("Edge%d" % (j + 1))
+                    break
+        n = 0
+        for en in names:
+            try:
+                sk.addExternal(obj.Name, en)
+                n += 1
+            except Exception:
+                pass
+        if n:
+            sk.Document.recompute()
+            log_event("projected %d face edges into %s" % (n, sk.Name))
+        return n
+    except Exception:
+        warn_exc("auto project")
+        return 0
 
 
 def cpp_ptr(obj):
@@ -2921,6 +3514,9 @@ class FusionNavigator(QtCore.QObject):
             if _manip is not None and t in (ET.MouseMove, ET.MouseButtonPress, ET.MouseButtonRelease):
                 if _manip.handle(self, ev):
                     return True
+            if t in (ET.MouseMove, ET.MouseButtonPress, ET.MouseButtonRelease) and self.mode is None:
+                if _region_picker.handle(self, ev):
+                    return True
             if t in (ET.MouseButtonPress, ET.MouseButtonRelease) and self.mode is None:
                 if self._marking(ev):
                     return True
@@ -3007,6 +3603,8 @@ class FusionNavigator(QtCore.QObject):
             # the tool may have finished on this click: put fresh vertices exactly on the grid
             QtCore.QTimer.singleShot(80, _snapper.fix_vertices)
             QtCore.QTimer.singleShot(400, _snapper.fix_vertices)
+            QtCore.QTimer.singleShot(120, _snapper.fix_model_refs)
+            QtCore.QTimer.singleShot(450, _snapper.fix_model_refs)
         dragging = bool(ev.buttons() & Qt.MouseButton.LeftButton) and ev.type() == ET.MouseMove
         hit = _snapper.find(self, v, pos, dragging=dragging)
         if ev.type() == ET.MouseButtonPress:
@@ -3022,6 +3620,8 @@ class FusionNavigator(QtCore.QObject):
         marker.show_at(q, kind)
         if kind == "grid" and ev.type() == ET.MouseButtonPress:
             _snapper.remember_grid_click()
+        if ev.type() == ET.MouseButtonPress and getattr(_snapper, "last_model", None) is not None:
+            _snapper.remember_model_click(None, _snapper.last_model)
         if abs(q.x() - pos.x()) < 0.5 and abs(q.y() - pos.y()) < 0.5:
             return False
         self.resend(ev, q)
@@ -3514,7 +4114,7 @@ def find_profile():
 
 
 class ExtrudePanel(object):
-    def __init__(self, profile, body):
+    def __init__(self, profile, body, seeds=None):
         self.profile = profile
         self.body = body
         self.doc = body.Document
@@ -3525,6 +4125,20 @@ class ExtrudePanel(object):
         self.auto_op = True
         self.doc.openTransaction("Extrude")
         self.prev_tip = body.Tip
+        # Fusion profiles: regions picked in the canvas, or every region of a sketch whose
+        # own curves are not closed (e.g. a line across a projected face)
+        self.src_sketch = None
+        self.own_profile = None
+        if _prof is not None and not isinstance(profile, tuple) and profile.isDerivedFrom("Sketcher::SketchObject"):
+            self.src_sketch = profile
+            if not seeds and not self._has_closed(profile):
+                seeds = [x for x in (_prof.seed_of(f) for f in _prof.regions(profile)) if x is not None]
+            if seeds:
+                self.own_profile = _prof.make_region_profile(body, profile, seeds)
+                mark_aux(self.own_profile)
+                self.doc.recompute()
+                self.profile = self.own_profile
+        _extrude_panel[0] = self
 
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle("Extrude")
@@ -3634,6 +4248,50 @@ class ExtrudePanel(object):
         want = "Cut" if self._into_model(self.distance.value()) else "Join"
         if self.op.currentText() in ("Join", "Cut") and self.op.currentText() != want:
             self.op.setCurrentText(want)
+
+    @staticmethod
+    def _has_closed(sk):
+        try:
+            return any(w.isClosed() for w in sk.Shape.Wires)
+        except Exception:
+            return False
+
+    def region_indices(self):
+        if self.own_profile is None or self.src_sketch is None:
+            return []
+        return sorted(set(_prof.region_at(self.src_sketch, s0) for s0 in self.own_profile.Seeds) - {-1})
+
+    def toggle_region(self, loc):
+        """Click on a profile during Extrude: add or remove it (Fusion)."""
+        sk = self.src_sketch
+        if sk is None or self._done:
+            return
+        i = _prof.region_at(sk, loc)
+        if i < 0:
+            return
+        if self.own_profile is None:
+            self.own_profile = _prof.make_region_profile(self.body, sk, [loc])
+            mark_aux(self.own_profile)
+            self.profile = self.own_profile
+        else:
+            seeds = list(self.own_profile.Seeds)
+            if any(_prof.region_at(sk, s0) == i for s0 in seeds):
+                seeds = [s0 for s0 in seeds if _prof.region_at(sk, s0) != i]
+            else:
+                seeds.append(App.Vector(loc.x, loc.y, 0))
+            if not seeds:
+                self.msg.setText("Select at least one profile.")
+                return
+            self.own_profile.Seeds = seeds
+        self.doc.recompute()
+        self._probe_cache = None
+        self._built_op = None             # rebuild the features on the new profile
+        self.build()
+        if _manip is not None:
+            try:
+                _manip.update(force=True)
+            except Exception:
+                pass
 
     def _schedule(self):
         if not self._done and not self.timer.isActive():
@@ -3803,6 +4461,8 @@ class ExtrudePanel(object):
                 self._create(op)
             self._setup(self.main, d, d >= 0, sym, taper, op == "Cut")
             prof_obj.Visibility = False
+            if self.src_sketch is not None and self.src_sketch.Visibility:
+                self.src_sketch.Visibility = False
             self.doc.recompute()
             for f in self.features:
                 f.Visibility = not f.isDerivedFrom("PartDesign::SubShapeBinder")
@@ -3850,6 +4510,9 @@ class ExtrudePanel(object):
         self.doc.commitTransaction()
         Gui.Control.closeDialog()
         Gui.Selection.clearSelection()
+        clear_region_selection()
+        _extrude_panel[0] = None
+        _region_picker._redraw_active()
         return True
 
     def reject(self):
@@ -3870,8 +4533,15 @@ class ExtrudePanel(object):
                 self.prev_tip.Visibility = True
         except Exception:
             pass
+        try:
+            if self.src_sketch is not None:
+                self.src_sketch.Visibility = True
+        except Exception:
+            pass
         self.doc.recompute()
         Gui.Control.closeDialog()
+        _extrude_panel[0] = None
+        _region_picker._redraw_active()
         return True
 
 
@@ -4159,7 +4829,9 @@ def start_extrude():
             Gui.ActiveDocument.ActiveView.setActiveObject("pdbody", body)
         except Exception:
             pass
-        Gui.Control.showDialog(ExtrudePanel(profile, body))
+        seeds = region_selection(profile) if not isinstance(profile, tuple) else []
+        Gui.Control.showDialog(ExtrudePanel(profile, body, seeds))
+        _region_picker._redraw_active()
     except Exception:
         warn_exc("extrude")
 
@@ -6621,6 +7293,20 @@ class Controller(QtCore.QObject):
                 _snapper.forget_targets()
             except Exception:
                 pass
+        else:
+            try:
+                sk = SketchSnapper.sketch_in_edit()
+                key = (sk.Document.Name, sk.Name) if sk is not None else None
+                done = self.__dict__.setdefault("_projected", set())
+                if key is not None and key not in done:
+                    done.add(key)
+                    auto_project_face(sk)
+            except Exception:
+                warn_exc("auto project")
+        try:
+            _region_picker.tick()
+        except Exception:
+            warn_exc("profiles")
         try:
             self._manage_home()
         except Exception:

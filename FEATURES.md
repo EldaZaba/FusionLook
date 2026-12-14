@@ -59,7 +59,8 @@ partly · **✗** FreeCAD has no equivalent yet
 | Insert Mesh, SVG, DXF, STEP… | Import | ✓ |
 | Canvas, Decal | Image plane (Image module, if installed) | ◐ |
 | McMaster-Carr / manufacturer parts | – (Fasteners / Parts Library add-ons) | ◐ |
-| Window / Freeform / Paint select, selection filters | Box selection, element box selection, selection filters | ◐ |
+| Window / crossing selection (drag in empty canvas) | Window and crossing selection | ✓ |
+| Freeform / Paint select | Box selection, element box selection, selection filters | ◐ |
 
 ## Sketch
 
@@ -79,6 +80,10 @@ partly · **✗** FreeCAD has no equivalent yet
 | Point, Text | Point, Text | ✓ |
 | Mirror, Circular / Rectangular Pattern | Symmetry, Rotate (polar copies), Rectangular Array | ✓ |
 | Project / Include, Intersect | Projection / External, Intersection, Carbon Copy | ✓ |
+| Sketch on a face projects its edges | automatic | ✓ |
+| Auto project edges on reference (snap to model corners, mid points, centres) | automatic, point tied to the projected element | ✓ |
+| Snap to a point anywhere on a model edge | only on projected edges | ◐ |
+| Profiles: closed regions incl. projected geometry, shaded, pick to extrude | Profiles shaded while sketching, hover/click in the canvas, Extrude adds/removes profiles | ✓ |
 | Project to Surface | Part Projection on Surface (outside the sketch) | ◐ |
 | Sketch Dimension (all kinds) | Dimension, horizontal, vertical, radius, diameter, angle, lock | ✓ |
 | Fillet, Chamfer, Trim, Extend, Break, Offset, Scale, Move/Copy | all present | ✓ |
@@ -103,7 +108,8 @@ partly · **✗** FreeCAD has no equivalent yet
 |---|---|---|
 | Home / Data panel with projects | Home screen (local files and folders) | ◐ |
 | Toolbar tabs, workspaces | Ribbon with SOLID / SURFACE / MESH / UTILITIES, DESIGN ▾ switcher | ✓ |
-| Timeline | Timeline with rollback | ✓ |
+| Timeline | Timeline with rollback, drag to reorder, delete, suppress, edit | ✓ |
+| Copy / Paste (Ctrl+C / Ctrl+V) | bodies, sketches, sketch elements, sketch into sketch | ✓ |
 | Browser | Floating, see-through Browser | ✓ |
 | ViewCube, navigation bar | NaviCube, bottom navigation bar | ✓ |
 | Marking menu, S toolbox | Marking menu, S toolbox with search | ✓ |

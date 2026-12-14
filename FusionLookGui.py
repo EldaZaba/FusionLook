@@ -399,7 +399,8 @@ SOLID_TAB = [
         big=["Std_BoxSelection"],
         menu=["Std_BoxSelection", "Std_BoxElementSelection", "Std_SelectAll", "Std_SelectVisibleObjects",
               "Std_TreeSelectAllInstances", "|", "Part_SelectFilter:Selection Filters",
-              "Std_SelBack", "Std_SelForward", "Std_ToggleSelectability"])),
+              "Std_SelBack", "Std_SelForward", "Std_ToggleSelectability", "|",
+              "Std_TreeViewActions:Browser Options"])),
 ]
 
 SURFACE_TAB = [

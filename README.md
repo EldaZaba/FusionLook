@@ -25,6 +25,8 @@
 - **Snapping you can see**: as the mouse moves, the cursor jumps to end points, mid points, centres, the origin, projected geometry and (optionally) the grid. A blue marker shows the point before you click. Hold Ctrl to sketch freely.
 - **Sketch Palette**: a compact panel with Construction, Look At, Sketch Grid, Snap to Grid, Snap to Points, Slice, the FreeCAD constraint/element lists on demand, and FINISH SKETCH.
 - **Finite sketch grid** on the sketch plane instead of FreeCAD's endless grid.
+- **Snaps to the model**: corners, edge mid points and circle centres of bodies in the sketch plane; the point is tied to the projected model element. A sketch on a face gets the face edges projected automatically.
+- **Profiles like Fusion**: every closed region formed by sketch curves and projected edges is shaded while you sketch. Afterwards hover and click profiles in the canvas (Ctrl/Shift for more) and extrude just those.
 
 ![Sketch](docs/sketch.png)
 
@@ -35,6 +37,11 @@
   - Extruding into the model switches to Cut automatically.
   - Only closed profiles are extruded, so open sketch lines are ignored.
 - **Press Pull** (Q): extrude a selected face in or out.
+- **Type the distance** right after pressing E: digits go to the value box, Enter = OK, Esc = Cancel.
+- **Timeline**: drag the marker to roll back, drag features to reorder, right-click to edit, suppress or delete (or press Del).
+- **Copy / paste** with Ctrl+C / Ctrl+V: bodies, sketches and sketch elements.
+- **Window selection**: drag in empty canvas (left to right = fully inside, right to left = crossing).
+- **Inspect > Interference** shows where bodies overlap.
 
 ![Extrude](docs/extrude.png)
 

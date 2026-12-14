@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>FusionLook</name>
+  <description>Fusion-style interface for FreeCAD: ribbon toolbar with workspaces and tabs, Fusion mouse navigation, feature timeline, sketch magnet snapping, compact command dialogs, marking menu, S toolbox, Fusion shortcuts and a finite layout grid.</description>
+  <version>2.3.0</version>
+  <date>2026-12-14</date>
+  <maintainer email="you@example.com">EldaZaba Studios</maintainer>
+  <license file="LICENSE">MIT</license>
+  <url type="repository" branch="main">https://github.com/EldaZaba/FusionLook</url>
+  <url type="bugtracker">https://github.com/EldaZaba/FusionLook/issues</url>
+  <url type="readme">https://github.com/EldaZaba/FusionLook/blob/main/README.md</url>
+  <icon>Resources/FusionLook.svg</icon>
+  <freecadmin>1.1.0</freecadmin>
+  <tag>ui</tag>
+  <tag>fusion</tag>
+  <tag>ribbon</tag>
+  <tag>timeline</tag>
+  <content>
+    <workbench>
+      <name>FusionLook</name>
+      <classname>FusionLookWorkbench</classname>
+      <subdirectory>./</subdirectory>
+    </workbench>
+  </content>
+</package>

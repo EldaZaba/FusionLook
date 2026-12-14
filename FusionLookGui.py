@@ -1180,6 +1180,7 @@ class TimelineStrip(QtWidgets.QWidget):
         self._live.setInterval(220)
         self._live.timeout.connect(self._live_roll)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)    # Del deletes the selected features
         self.setFixedHeight(self.H)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
 
@@ -1331,8 +1332,16 @@ class TimelineStrip(QtWidgets.QWidget):
             return
         it = self.items[i]
         o = it["obj"]
+        if it["name"] not in self.selected:
+            self.panel.select(o, False)
+            self.selected = {it["name"]}
         m = QtWidgets.QMenu(self)
-        m.addAction("Edit Feature", lambda: self.panel.edit(o))
+        is_sk = o.isDerivedFrom("Sketcher::SketchObject")
+        m.addAction("Edit Sketch" if is_sk else "Edit Feature", lambda: self.panel.edit(o))
+        prof = getattr(o, "Profile", None)
+        prof = prof[0] if isinstance(prof, (tuple, list)) and prof else prof
+        if prof is not None and hasattr(prof, "isDerivedFrom") and prof.isDerivedFrom("Sketcher::SketchObject"):
+            m.addAction("Edit Profile Sketch", lambda: self.panel.edit(prof))
         m.addAction("Rename", lambda: self.panel.rename(o))
         m.addSeparator()
         m.addAction("Roll History Marker Here", lambda: self.panel.roll_to(i + 1))
@@ -1343,7 +1352,16 @@ class TimelineStrip(QtWidgets.QWidget):
                         lambda: self.panel.toggle_suppress(o))
         m.addAction("Show / Hide", lambda: self.panel.toggle_visibility(o))
         m.addAction("Find in Browser", lambda: self.panel.select(o, False))
+        m.addSeparator()
+        a = m.addAction("Delete", lambda: self.panel.delete_selected())
+        a.setShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Delete))
         m.exec(ev.globalPos()) if hasattr(m, "exec") else m.exec_(ev.globalPos())
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selected:
+            self.panel.delete_selected()
+            return
+        super(TimelineStrip, self).keyPressEvent(ev)
 
 
 class TimelinePanel(QtWidgets.QWidget):
@@ -1500,11 +1518,14 @@ class TimelinePanel(QtWidgets.QWidget):
             except Exception:
                 pass
         tip_index = names.index(tip.Name) if tip is not None and tip.Name in names else -1
-        marker = tip_index + 1
+        base = tip_index + 1
+        # FreeCAD's tip is always the last SOLID feature. Sketches and planes made after it are
+        # not rolled back - in Fusion the marker sits at the very end after every new step.
+        marker = base if any(is_solid_feature(o) for o in group[base:]) else len(group)
         ov = self._override
-        if ov is not None and ov[0] == (tip.Name if tip is not None else None) and marker <= ov[1] <= len(group) \
-                and not any(is_solid_feature(o) for o in group[marker:ov[1]]):
-            marker = ov[1]      # marker sits after sketches/datums that follow the tip
+        if ov is not None and ov[0] == (tip.Name if tip is not None else None) and ov[2] == tuple(names) \
+                and base <= ov[1] <= len(group) and not any(is_solid_feature(o) for o in group[base:ov[1]]):
+            marker = ov[1]      # the user rolled the marker in front of sketches/datums
         self.strip.set_items(items, marker, sel)
         self.hint.setText("" if items else "Empty body - start with a sketch")
         self.body_btn.setVisible(True)
@@ -1559,6 +1580,23 @@ class TimelinePanel(QtWidgets.QWidget):
             o.Label = text
             doc.commitTransaction()
 
+    def delete_selected(self):
+        """Delete the selected timeline features (FreeCAD asks about dependent features)."""
+        names = [it["name"] for it in self.strip.items if it["name"] in self.strip.selected]
+        b = self.body
+        if not names or b is None:
+            return
+        doc = b.Document
+        try:
+            Gui.Selection.clearSelection()
+            for n in names:
+                Gui.Selection.addSelection(doc.Name, n)
+            Gui.runCommand("Std_Delete", 0)
+        except Exception:
+            warn_exc("timeline delete")
+        self._sig = None
+        QtCore.QTimer.singleShot(50, self.refresh)
+
     def toggle_suppress(self, o):
         doc = o.Document
         doc.openTransaction("Suppress")
@@ -1612,7 +1650,8 @@ class TimelinePanel(QtWidgets.QWidget):
                     target.Visibility = True
                 doc.recompute()
                 doc.commitTransaction()
-        self._override = (target.Name if target is not None else None, pos)
+        self._override = (target.Name if target is not None else None, pos,
+                          tuple(it["obj"].Name for it in items))
         self._sig = None
         self.refresh()
 
@@ -6150,6 +6189,183 @@ def _pin_overlay(ov, w, h):
         pass
 
 
+# ----------------------------------------------------------------------------------------
+# Copy / paste like Fusion: Ctrl+C / Ctrl+V on bodies and sketches (no dependency dialogs),
+# sketch elements inside a sketch, a copied sketch pasted into the open sketch.
+# ----------------------------------------------------------------------------------------
+
+_clip = {"doc": None, "names": [], "kind": None}
+
+
+def _sketch_sel(sk):
+    try:
+        for s in Gui.Selection.getSelectionEx(sk.Document.Name):
+            if s.Object == sk or (s.SubElementNames and any(n.startswith(sk.Name + ".") for n in s.SubElementNames)):
+                if s.SubElementNames:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def fl_copy():
+    sk = SketchSnapper.sketch_in_edit()
+    if sk is not None and _sketch_sel(sk):
+        run_cmd("Sketcher_CopyClipboard")
+        _clip["kind"] = "elements"
+        log_event("copy sketch elements")
+        return True
+    doc = App.ActiveDocument
+    if doc is None:
+        return False
+    objs = []
+    for o in Gui.Selection.getSelection(doc.Name):
+        if o.isDerivedFrom("App::Origin") or o.isDerivedFrom("App::OriginFeature"):
+            continue
+        objs.append(o)
+    if not objs:
+        return False
+    _clip["doc"], _clip["names"], _clip["kind"] = doc.Name, [o.Name for o in objs], "objects"
+    log_event("copy %s" % _clip["names"])
+    return True
+
+
+def _clip_objects():
+    try:
+        src = App.getDocument(_clip["doc"])
+    except Exception:
+        return []
+    return [o for o in (src.getObject(n) for n in _clip["names"]) if o is not None]
+
+
+def _paste_sketch_into(src, dst):
+    """Geometry and constraints of sketch `src` into the open sketch `dst` (one undo step)."""
+    import Sketcher
+    doc = dst.Document
+    doc.openTransaction("Paste Sketch")
+    try:
+        base = len(dst.Geometry)
+        geo = [g.copy() for g in src.Geometry]
+        dst.addGeometry(geo, False)
+        for i in range(len(geo)):
+            if src.getConstruction(i):
+                dst.setConstruction(base + i, True)
+        def ok(i):                            # own geometry, the sketch axes, or unused
+            return i >= 0 or i in (-1, -2, -2000)
+
+        cons = []
+        for c in src.Constraints:             # the list holds copies: safe to renumber
+            if not (ok(c.First) and ok(c.Second) and ok(c.Third)):
+                continue                      # constraints on projected geometry stay behind
+            try:
+                for attr in ("First", "Second", "Third"):
+                    i = getattr(c, attr)
+                    if i >= 0:
+                        setattr(c, attr, i + base)
+                cons.append(c)
+            except Exception:
+                pass
+        if cons:
+            dst.addConstraint(cons)
+        doc.recompute()
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        warn_exc("paste sketch")
+
+
+def fl_paste():
+    doc = App.ActiveDocument
+    if doc is None:
+        return False
+    sk = SketchSnapper.sketch_in_edit()
+    objs = _clip_objects()
+    if sk is not None:
+        srcs = [o for o in objs if o.isDerivedFrom("Sketcher::SketchObject") and o != sk]
+        if srcs and _clip.get("kind") == "objects":
+            for s0 in srcs:
+                _paste_sketch_into(s0, sk)
+            log_event("paste sketch into sketch")
+        else:
+            run_cmd("Sketcher_Paste")
+            log_event("paste sketch elements")
+        return True
+    if not objs:
+        return False
+    doc.openTransaction("Paste")
+    new = []
+    try:
+        for o in objs:
+            body = body_of(o)
+            if o.isDerivedFrom("PartDesign::Body") or body is None:
+                c = doc.copyObject(o, True)
+                c = c[0] if isinstance(c, (list, tuple)) else c
+                new.append(c)
+            elif o.isDerivedFrom("Sketcher::SketchObject"):
+                c = doc.copyObject(o, False)
+                body.addObject(c)
+                new.append(c)
+        doc.recompute()
+        doc.commitTransaction()
+    except Exception:
+        doc.abortTransaction()
+        warn_exc("paste")
+        return True
+    if new:
+        Gui.Selection.clearSelection()
+        for c in new:
+            Gui.Selection.addSelection(doc.Name, c.Name)
+        log_event("paste -> %s" % [c.Name for c in new])
+        if any(c.isDerivedFrom("PartDesign::Body") or body_of(c) is None for c in new):
+            QtCore.QTimer.singleShot(50, lambda: run_cmd("Std_TransformManip"))   # Fusion: move the copy
+    return True
+
+
+class _ClipKeys(QtCore.QObject):
+    """Ctrl+C / Ctrl+V over the canvas or the Browser use Fusion's copy and paste."""
+
+    def eventFilter(self, obj, ev):
+        try:
+            t = ev.type()
+            if t not in (QtCore.QEvent.Type.ShortcutOverride, QtCore.QEvent.Type.KeyPress):
+                return False
+            mods = ev.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+            if mods != Qt.KeyboardModifier.ControlModifier or ev.key() not in (Qt.Key.Key_C, Qt.Key.Key_V):
+                return False
+            if not P().GetBool("FusionKeys", True):
+                return False
+            if t == QtCore.QEvent.Type.ShortcutOverride:
+                ev.accept()
+                return True
+            if ev.key() == Qt.Key.Key_C:
+                if not fl_copy():
+                    run_cmd("Std_Copy")
+            else:
+                if not fl_paste():
+                    run_cmd("Std_Paste")
+            return True
+        except Exception:
+            warn_exc("copy/paste")
+            return False
+
+
+_clip_keys = None
+
+
+def install_clip_keys(mw):
+    global _clip_keys
+    if _clip_keys is None:
+        _clip_keys = _ClipKeys(mw)
+    targets = []
+    for c in ("QGraphicsView",):
+        targets += [w for w in mw.findChildren(QtWidgets.QGraphicsView)]
+    targets += [w for w in mw.findChildren(QtWidgets.QTreeWidget) if _class(w) == "Gui::TreeWidget"]
+    for w in targets:
+        if not w.property("flClipKeys"):
+            w.setProperty("flClipKeys", True)
+            w.installEventFilter(_clip_keys)
+
+
 class _OverlayWatch(QtCore.QObject):
     """Records when FreeCAD shows or hides an overlay panel (diagnostics: blinking panels)."""
 
@@ -6464,6 +6680,8 @@ class Controller(QtCore.QObject):
                 resolve_key_conflicts(self.mw)
             if self._n % 10 == 5:
                 self._check_theme()
+            if self._n % 5 == 2:
+                install_clip_keys(self.mw)
             self._manage_nav_indicator()
         except Exception:
             warn_exc("fusion extras")

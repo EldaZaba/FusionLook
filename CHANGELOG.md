@@ -6,6 +6,8 @@
 - Panels no longer blink: FreeCAD re-lays out every overlay (Browser and command panel together) whenever a panel's saved size changes, and FusionLook wrote it on every content change. The saved size is now only a ceiling, written once; the idle command panel is collapsed instead of hidden.
 - Extrude: type the distance straight away (digits typed over the canvas go to the value box), Enter = OK, Esc = Cancel.
 - Home comes back when Open is cancelled (no empty window without a design).
+- Timeline: the history marker always moves to the end after a new step (new sketches and planes no longer look rolled back); Delete in the right-click menu and with the Del key; Edit Profile Sketch.
+- Copy and paste like Fusion: Ctrl+C / Ctrl+V on bodies (a full copy, then Move to place it, no dependency dialogs), sketches, sketch elements, and a copied sketch pasted into the open sketch.
 - New Create Sketch icon (original artwork).
 - Every PartDesign and Sketcher toolbar command is now in the ribbon, grouped like Fusion: Rectangle / Circle / Arc / Polygon / Ellipse / Slot / Spline / Conic Curve submenus, Project / Include, sketch Mirror and patterns, B-spline tools, all dimension types, Point on Object, constraint selection helpers.
 - Solid tab: Press Pull and Scale in MODIFY, Split Body, Align, Physical Material, Change Parameters (variable sets, spreadsheets), Compute All; ASSEMBLE has Joints, Motion Links, Rigid Group, Ground, Motion Study, Exploded View and BOM from the Assembly workbench (no workbench switch); Selection Filters.

@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
-*.FCBak
+*.FCStd1
+.DS_Store
+Thumbs.db

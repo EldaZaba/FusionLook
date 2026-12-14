@@ -4,7 +4,7 @@
   <description>Fusion-style interface for FreeCAD: ribbon toolbar with workspaces and tabs, Fusion mouse navigation, feature timeline, sketch magnet snapping, compact command dialogs, marking menu, S toolbox, Fusion shortcuts and a finite layout grid.</description>
   <version>2.3.0</version>
   <date>2026-12-14</date>
-  <maintainer email="you@example.com">EldaZaba Studios</maintainer>
+  <maintainer email="169293911+EldaZaba@users.noreply.github.com">EldaZaba Studios</maintainer>
   <license file="LICENSE">MIT</license>
   <url type="repository" branch="main">https://github.com/EldaZaba/FusionLook</url>
   <url type="bugtracker">https://github.com/EldaZaba/FusionLook/issues</url>

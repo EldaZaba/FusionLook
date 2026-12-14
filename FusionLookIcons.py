@@ -639,7 +639,7 @@ COMMAND_ICONS = {
     "fl:CreateSketch": "create_sketch", "fl:Extrude": "extrude", "fl:PressPull": "press_pull",
     "fl:Toolbox": "toolbox", "fl:Export": "export", "fl:Home": "home", "fl:Loft": "loft", "fl:Interference": "interference",
     "fl:Curvature": "curvature", "fl:Isocurve": "isocurve", "fl:MinRadius": "min_radius",
-    "fl:Accessibility": "accessibility", "fl:Rect3Point": "sk_rect3",
+    "fl:Accessibility": "accessibility", "fl:Rect3Point": "sk_rect3", "fl:MoveCopy": "move",
     "PartDesign_NewSketch": "create_sketch", "PartDesign_Pad": "extrude", "PartDesign_Pocket": "extrude_cut",
     "PartDesign_Revolution": "revolve", "PartDesign_Groove": "revolve_cut", "PartDesign_AdditivePipe": "sweep",
     "PartDesign_AdditiveLoft": "loft", "PartDesign_Hole": "hole", "PartDesign_LinearPattern": "pattern",

@@ -362,12 +362,12 @@ SOLID_TAB = [
               ("Classic Features", ["PartDesign_Pad", "PartDesign_Pocket", "PartDesign_AdditiveLoft"])])),
     ("MODIFY", dict(
         big=["fl:PressPull", "PartDesign_Fillet", "PartDesign_Chamfer", "PartDesign_Thickness", "PartDesign_Boolean",
-             "Std_TransformManip"],
+             "fl:MoveCopy"],
         menu=["fl:PressPull", "PartDesign_Fillet", "PartDesign_Chamfer", "PartDesign_Thickness", "PartDesign_Draft",
               "Part_Scale", "|",
               "PartDesign_Boolean", ("Split Body", ["Part_Slice", "Part_SliceApart", "Part_BooleanFragments",
                                                     "Part_XOR"]), "PartDesign_Defeaturing", "|",
-              "Std_TransformManip", "Std_Placement", "Std_Alignment", "|",
+              "fl:MoveCopy", "Std_TransformManip", "Std_Placement", "Std_Alignment", "|",
               ("Timeline", ["PartDesign_MoveFeature", "PartDesign_MoveFeatureInTree", "PartDesign_MoveTip",
                             "Std_ToggleSuppress"]), "|",
               "Std_SetMaterial", "Std_SetAppearance", "Part_ColorPerFace", "|",
@@ -493,7 +493,7 @@ SKETCH_TAB = [
         big=["Sketcher_CreateFillet", "Sketcher_Trimming", "Sketcher_Offset"],
         menu=["Sketcher_CreateFillet", "Sketcher_CreateChamfer", "|",
               "Sketcher_Trimming", "Sketcher_Extend", "Sketcher_Split", "Sketcher_JoinCurves", "Sketcher_Offset",
-              "|", "Sketcher_Move", "Sketcher_Translate", "Sketcher_Rotate", "Sketcher_Scale", "Sketcher_Symmetry",
+              "|", "fl:MoveCopy", "Sketcher_Move", "Sketcher_Translate", "Sketcher_Rotate", "Sketcher_Scale", "Sketcher_Symmetry",
               ("Copy", ["Sketcher_Copy", "Sketcher_Clone", "Sketcher_CopyClipboard", "Sketcher_Cut",
                         "Sketcher_Paste"]), "|",
               ("B-Spline", ["Sketcher_BSplineConvertToNURBS", "Sketcher_BSplineIncreaseDegree",
@@ -5157,6 +5157,177 @@ class ThinPanel(object):
         return True
 
 
+# ----------------------------------------------------------------------------------------
+# Move/Copy (M): Fusion's one tool for bodies, sketches and sketch curves
+# ----------------------------------------------------------------------------------------
+
+def _attached(o):
+    try:
+        return hasattr(o, "AttachmentOffset") and getattr(o, "MapMode", "Deactivated") != "Deactivated" \
+            and bool(getattr(o, "AttachmentSupport", None) or getattr(o, "Support", None))
+    except Exception:
+        return False
+
+
+_move_panels = []
+
+
+class MovePanel(object):
+    """Move/Copy for sketches and other attached objects: the offset goes into AttachmentOffset
+    (X/Y in the sketch plane, Z along its normal), optionally on a copy. One undo step."""
+
+    def __init__(self, objs, copy=False, title="Move/Copy"):
+        _move_panels.append(self)
+        del _move_panels[:-3]
+        self.doc = objs[0].Document
+        self.src = list(objs)
+        self.copies = []
+        self._done = False
+        self.doc.openTransaction("Move/Copy")
+        self.base = {o.Name: App.Placement(o.AttachmentOffset) for o in self.src}
+        self.form = QtWidgets.QWidget()
+        self.form.setWindowTitle(title)
+        lay = QtWidgets.QFormLayout(self.form)
+        lay.addRow("Objects", QtWidgets.QLabel(", ".join(o.Label for o in self.src)))
+        self.copy = QtWidgets.QCheckBox("Create Copy")
+        lay.addRow("", self.copy)
+        self.boxes = []
+        for name, suf, rng in (("X Distance", " mm", 1e6), ("Y Distance", " mm", 1e6),
+                               ("Z Distance", " mm", 1e6), ("Angle", " °", 360.0)):
+            b = QtWidgets.QDoubleSpinBox()
+            b.setRange(-rng, rng)
+            b.setDecimals(2)
+            b.setSuffix(suf)
+            b.setKeyboardTracking(False)
+            b.valueChanged.connect(self.update)
+            lay.addRow(name, b)
+            self.boxes.append(b)
+        hint = QtWidgets.QLabel("X and Y move along the sketch plane, Z along its normal; "
+                                "the angle turns it about the normal.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: %s;" % dim_color(self.form))
+        lay.addRow(hint)
+        self.copy.setChecked(bool(copy))
+        self.copy.toggled.connect(self._toggle_copy)
+        if copy:
+            self._toggle_copy(True)
+        QtCore.QTimer.singleShot(150, lambda: (self.boxes[0].setFocus(), self.boxes[0].selectAll()))
+
+    def targets(self):
+        return self.copies if self.copy.isChecked() else self.src
+
+    def _toggle_copy(self, on):
+        if on and not self.copies:
+            for o in self.src:
+                c = self.doc.copyObject(o, False)
+                c = c[0] if isinstance(c, (list, tuple)) else c
+                body = body_of(o)
+                if body is not None and body_of(c) is None:
+                    body.addObject(c)
+                self.base[c.Name] = App.Placement(o.AttachmentOffset)
+                self.copies.append(c)
+            for o in self.src:
+                o.AttachmentOffset = self.base[o.Name]
+        elif not on and self.copies:
+            for c in self.copies:
+                try:
+                    b = body_of(c)
+                    if b is not None:
+                        b.removeObject(c)
+                    self.doc.removeObject(c.Name)
+                except Exception:
+                    warn_exc("move/copy: remove copy")
+            self.copies = []
+        self.update()
+
+    def delta(self):
+        x, y, z, a = (b.value() for b in self.boxes)
+        return App.Placement(App.Vector(x, y, z), App.Rotation(App.Vector(0, 0, 1), a))
+
+    def update(self, *a):
+        d = self.delta()
+        for o in self.targets():
+            try:
+                base = self.base[o.Name]
+                # offset in the attachment's own axes, applied after the object's existing offset
+                o.AttachmentOffset = App.Placement(base.Base + base.Rotation.multVec(d.Base),
+                                                   base.Rotation.multiply(d.Rotation))
+            except Exception:
+                warn_exc("move/copy")
+        self.doc.recompute()
+
+    def getStandardButtons(self):
+        b = QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel
+        try:
+            return int(b)
+        except TypeError:
+            return b.value
+
+    def accept(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.recompute()
+        self.doc.commitTransaction()
+        log_event("move/copy %s%s" % ([o.Name for o in self.targets()], " (copy)" if self.copy.isChecked() else ""))
+        Gui.Control.closeDialog()
+        return True
+
+    def reject(self):
+        if self._done:
+            return True
+        self._done = True
+        self.doc.abortTransaction()
+        self.doc.recompute()
+        Gui.Control.closeDialog()
+        return True
+
+
+def _sketch_tool_active():
+    """A Sketcher drawing/editing tool is running (its parameter widget is on screen)."""
+    try:
+        for w in Gui.getMainWindow().findChildren(QtWidgets.QWidget, "SketcherGui__SketcherToolDefaultWidget"):
+            if w.isVisible():
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def start_move(objs=None, copy=False):
+    try:
+        mw = Gui.getMainWindow()
+        sk = SketchSnapper.sketch_in_edit()
+        if sk is not None:
+            subs = [n for x in Gui.Selection.getSelectionEx() for n in x.SubElementNames
+                    if n.split(".")[-1].startswith(("Edge", "Vertex"))]
+            if subs:
+                run_cmd("Sketcher_Translate")
+            else:
+                mw.statusBar().showMessage("Select the sketch curves to move first "
+                                           "(Ctrl+C / Ctrl+V duplicates them)", 6000)
+            return
+        if Gui.Control.activeDialog():
+            mw.statusBar().showMessage("Finish the current command first", 5000)
+            return
+        objs = objs or Gui.Selection.getSelection()
+        if not objs:
+            mw.statusBar().showMessage("Select a body, a component or a sketch to move", 6000)
+            return
+        att = [o for o in objs if _attached(o)]
+        if att and len(att) == len(objs):
+            Gui.Control.showDialog(MovePanel(att, copy=copy))
+            return
+        if Gui.Command.get("Std_TransformManip").isActive():
+            run_cmd("Std_TransformManip")
+        elif att:
+            Gui.Control.showDialog(MovePanel(att, copy=copy))
+        else:
+            mw.statusBar().showMessage("This selection cannot be moved", 6000)
+    except Exception:
+        warn_exc("move/copy")
+
+
 def start_thin(kind):
     if _feat is None:
         return
@@ -5834,6 +6005,11 @@ def fl_action(key):
         a.setToolTip("<b>Draft Analysis</b><br>Faces coloured by their draft against the Z direction: "
                      "green positive, red negative, yellow less than 1 degree.")
         a.toggled.connect(lambda on: _analysis.set_mode("draft" if on else None))
+    elif key == "fl:MoveCopy":
+        a = QAction(nice_icon("fl:MoveCopy", cmd_icon("Std_TransformManip")), "Move/Copy", mw)
+        a.setToolTip("<b>Move/Copy</b><br>Move bodies, sketches or sketch curves. "
+                     "Tick Create Copy to duplicate a sketch.")
+        a.triggered.connect(lambda: start_move())
     elif key == "fl:Curvature":
         a = QAction(nice_icon("fl:Curvature", cmd_icon("Part_CheckGeometry")), "Curvature Map Analysis", mw)
         a.setCheckable(True)
@@ -7203,7 +7379,7 @@ def show_marking_menu(nav, ev):
     gp = nav._gpos(ev).toPoint()
     layout = [("fl:CreateSketch", "Sketch"), ("Std_Redo", "Redo"), ("fl:Extrude", "Press Pull"),
               ("PartDesign_Fillet", "Fillet"), ("Std_Delete", "Delete"), ("PartDesign_Hole", "Hole"),
-              ("Std_TransformManip", "Move/Copy"), ("Std_Undo", "Undo")]
+              ("fl:MoveCopy", "Move/Copy"), ("Std_Undo", "Undo")]
     items = [_cmd_entry(n, l) for n, l in layout]
     rows = [r for r in (_cmd_entry("fl:Toolbox", "Toolbox (S)"), _cmd_entry("Std_Measure", "Measure"),
                         _cmd_entry("Std_SetAppearance", "Appearance"),
@@ -7416,13 +7592,13 @@ def sync_actions(ctx):
 # ----------------------------------------------------------------------------------------
 
 KEYMAP = [  # (command, key)  - FreeCAD commands get the key through FreeCAD's own shortcut system
-    ("PartDesign_Hole", "H"), ("PartDesign_Fillet", "F"), ("Std_TransformManip", "M"),
+    ("PartDesign_Hole", "H"), ("PartDesign_Fillet", "F"),
     ("Std_SetAppearance", "A"), ("Std_Measure", "I"),
     ("Sketcher_CreateLine", "L"), ("Sketcher_CreateRectangle", "R"), ("Sketcher_CreateCircle", "C"),
     ("Sketcher_Trimming", "T"), ("Sketcher_Offset", "O"), ("Sketcher_Projection", "P"),
     ("Sketcher_ToggleConstruction", "X"), ("Sketcher_Dimension", "D"),
 ]
-OWN_KEYS = [("fl:Extrude", "E"), ("fl:PressPull", "Q"), ("fl:Toolbox", "S")]
+OWN_KEYS = [("fl:Extrude", "E"), ("fl:PressPull", "Q"), ("fl:Toolbox", "S"), ("fl:MoveCopy", "M")]
 
 
 def _shortcut_backup():
@@ -7950,6 +8126,8 @@ def fl_paste():
         log_event("paste -> %s" % [c.Name for c in new])
         if any(c.isDerivedFrom("PartDesign::Body") or body_of(c) is None for c in new):
             QtCore.QTimer.singleShot(50, lambda: run_cmd("Std_TransformManip"))   # Fusion: move the copy
+        elif all(_attached(c) for c in new):
+            QtCore.QTimer.singleShot(50, lambda n=list(new): start_move(n))
     return True
 
 
@@ -8286,6 +8464,15 @@ class Controller(QtCore.QObject):
         except Exception:
             return
         self._n = getattr(self, "_n", 0) + 1
+        # M belongs to Move/Copy, except while a Sketcher tool runs (there M switches the tool's mode)
+        try:
+            a = _fl_actions.get("fl:MoveCopy")
+            if a is not None:
+                want = not (ctx.editing_sketch and _sketch_tool_active())
+                if a.isEnabled() != want:
+                    a.setEnabled(want)
+        except Exception:
+            pass
         # the "make sure" housekeeping (toolbars, panels, navigators...) runs on every third tick,
         # or at once when the context changes
         sig = (ctx.key(), len(App.listDocuments()))

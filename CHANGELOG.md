@@ -25,6 +25,7 @@
 - Inspect: Curvature Map, Isocurve, Minimum Radius (asks for the radius) and Accessibility (from the top, hidden faces found by a ray test) analysis next to Zebra and Draft.
 - Sketch: 3-Point Rectangle (Create > Rectangle).
 - Redrawn Move icon (a part with four arrows in the model plane) and new icons for Rib, Web, Thread and every analysis.
+- Move/Copy (M) works on sketches and other attached objects too (FreeCAD's transform refused them, and the only "Move" left was Move Object To Other Body, which fails with "dependencies in the source body"): X/Y along the sketch plane, Z along its normal, angle, Create Copy. Ctrl+V of a sketch opens it on the copy, like Fusion. In a sketch, M moves the selected curves (Move / Array); while a Sketcher tool runs, M stays the tool's mode switch.
 - Fixed: pasting a sketch into the open sketch could freeze FreeCAD 26.x (the profile shading ran in the middle of a recompute). Housekeeping now never runs during a recompute or re-entrantly.
 - README rewritten with screenshots; showcase model (3-inch FPV quad, every part a parametric PartDesign body) in docs/FPV_Frame_3in.FCStd, built by tools/showcase_model.py; tools/showcase_shots.py and tools/icon_sheet.py regenerate the pictures.
 

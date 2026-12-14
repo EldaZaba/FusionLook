@@ -9,6 +9,9 @@
 - Timeline: the history marker always moves to the end after a new step (new sketches and planes no longer look rolled back); Delete in the right-click menu and with the Del key; Edit Profile Sketch.
 - Profiles like Fusion: a sketch on a model face gets the face edges projected automatically; closed regions formed by sketch curves AND projected edges are shaded while sketching (a line across the face makes two profiles). After the sketch, hover and click profiles in the canvas (Ctrl/Shift adds more) and Extrude only those; during Extrude a click adds or removes a profile. A sketch whose own curves are not closed extrudes all its regions by default.
 - Sketch snaps to the model: corners, edge mid points and circle centres of bodies lying in the sketch plane; a point placed there gets the model element projected and is tied to it (Fusion "auto project edges on reference").
+- Timeline: drag a feature to another place (dependencies are checked; the history is re-linked).
+- Window selection: drag in empty canvas, left to right selects what is fully inside, right to left everything touched; a click on empty space clears the selection.
+- Smoother: no housekeeping while a mouse button is held (orbit, pan, drag), the rest runs less often (about half the CPU time), snapping only measures points near the cursor.
 - Copy and paste like Fusion: Ctrl+C / Ctrl+V on bodies (a full copy, then Move to place it, no dependency dialogs), sketches, sketch elements, and a copied sketch pasted into the open sketch.
 - New Create Sketch icon (original artwork).
 - Every PartDesign and Sketcher toolbar command is now in the ribbon, grouped like Fusion: Rectangle / Circle / Arc / Polygon / Ellipse / Slot / Spline / Conic Curve submenus, Project / Include, sketch Mirror and patterns, B-spline tools, all dimension types, Point on Object, constraint selection helpers.

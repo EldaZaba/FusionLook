@@ -1245,6 +1245,11 @@ class TimelineStrip(QtWidgets.QWidget):
             if it["suppressed"]:
                 p.setPen(QtGui.QPen(QtGui.QColor(200, 70, 60), 2))
                 p.drawLine(QtCore.QPointF(x + 5, self.H - 9), QtCore.QPointF(x + self.CELL - 5, 9))
+        drop = getattr(self, "_drop", None)
+        if drop is not None:
+            dx = self.bx(drop)
+            p.setPen(QtGui.QPen(ACCENT, 3))
+            p.drawLine(QtCore.QPointF(dx, 3), QtCore.QPointF(dx, self.H - 3))
         # marker (Fusion: vertical bar with a grip on top)
         mx = self.bx(mpos)
         col = pal.color(QtGui.QPalette.ColorRole.WindowText)
@@ -1287,7 +1292,11 @@ class TimelineStrip(QtWidgets.QWidget):
             if i >= 0:
                 add = bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
                 self.panel.select(self.items[i]["obj"], add)
+                self._press = (i, x)           # a drag reorders the feature (Fusion)
         super(TimelineStrip, self).mousePressEvent(ev)
+
+    def drop_index(self, x):
+        return max(0, min(len(self.items), int(round((x - self.PAD) / float(self.CELL)))))
 
     def mouseMoveEvent(self, ev):
         x = ev.pos().x()
@@ -1298,6 +1307,12 @@ class TimelineStrip(QtWidgets.QWidget):
                 self.drag_pos = pos
                 self.update()
                 self._live.start()      # roll the model live while dragging, like Fusion
+            return
+        if self._press is not None and (ev.buttons() & Qt.MouseButton.LeftButton):
+            if abs(x - self._press[1]) > 8:
+                self._drop = self.drop_index(x)
+                self.setCursor(Qt.CursorShape.DragMoveCursor)
+                self.update()
             return
         h = self.item_at(x)
         near_marker = abs(x - self.bx(self.marker_pos())) <= 7
@@ -1319,6 +1334,16 @@ class TimelineStrip(QtWidgets.QWidget):
             self.update()
             if pos != self.marker:
                 self.panel.roll_to(pos)
+            return
+        press, self._press = self._press, None
+        drop = getattr(self, "_drop", None)
+        self._drop = None
+        if press is not None and drop is not None:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.update()
+            i = press[0]
+            if drop not in (i, i + 1):
+                self.panel.move_feature(i, drop)
             return
         super(TimelineStrip, self).mouseReleaseEvent(ev)
 
@@ -1584,6 +1609,60 @@ class TimelinePanel(QtWidgets.QWidget):
             doc.openTransaction("Rename")
             o.Label = text
             doc.commitTransaction()
+
+    def move_feature(self, i, drop):
+        """Drag a feature to another place in the timeline (dependencies permitting)."""
+        b = self.body
+        items = [it["obj"] for it in self.strip.items]
+        if b is None or not (0 <= i < len(items)):
+            return False
+        x = items[i]
+        def deps(o):
+            """Real dependencies (the BaseFeature chain is re-linked by the move itself)."""
+            out, todo = set(), [o]
+            while todo:
+                c = todo.pop()
+                base = getattr(c, "BaseFeature", None)
+                for d in c.OutList:
+                    if d is base or d.Name in out:
+                        continue
+                    out.add(d.Name)
+                    todo.append(d)
+            return out
+        if drop < i:
+            dx = deps(x)
+            blocked = [o for o in items[drop:i] if o.Name in dx]
+        else:
+            blocked = [o for o in items[i + 1:drop] if x.Name in deps(o)]
+        if blocked:
+            Gui.getMainWindow().statusBar().showMessage(
+                "%s cannot move past %s (it depends on it)" % (x.Label, blocked[0].Label), 6000)
+            return False
+        doc = b.Document
+        was_last = b.Tip is not None and all(not is_solid_feature(o) for o in items[items.index(b.Tip) + 1:]) \
+            if b.Tip in items else True
+        doc.openTransaction("Move feature")
+        try:
+            if drop > i:
+                target, after = items[drop - 1], True
+            else:
+                target, after = items[drop], False
+            b.removeObject(x)
+            b.insertObject(x, target, after)
+            if was_last:
+                solids = [o for o in b.Group if is_solid_feature(o)]
+                if solids and b.Tip != solids[-1]:
+                    b.Tip = solids[-1]
+            doc.recompute()
+            doc.commitTransaction()
+            log_event("timeline: moved %s" % x.Name)
+        except Exception:
+            doc.abortTransaction()
+            warn_exc("move feature")
+            return False
+        self._sig = None
+        self.refresh()
+        return True
 
     def delete_selected(self):
         """Delete the selected timeline features (FreeCAD asks about dependent features)."""
@@ -2759,8 +2838,26 @@ class SketchSnapper(object):
         r = nav.dpr()
         static = getattr(self, "_static", None) if dragging else None
         bestpt = None
+        # cheap pre-filter: only points near the cursor's spot on the sketch plane get projected
+        near = None
+        try:
+            ray = RegionPicker._ray(nav, v, pos)
+            if ray is not None:
+                O, D, xy = ray
+                gpl = sk.getGlobalPlacement()
+                N = gpl.Rotation.multVec(App.Vector(0, 0, 1))
+                den = D.dot(N)
+                if abs(den) > 1e-6:
+                    X = O + D * ((gpl.Base - O).dot(N) / den)
+                    a = v.getPoint(0, 0)
+                    b = v.getPoint(int(self.RADIUS * 3 * r), 0)
+                    near = (X, (App.Vector(*b) - App.Vector(*a)).Length)
+        except Exception:
+            near = None
         for pt, kind in self._points(sk):
             if static is not None and (round(pt.x, 6), round(pt.y, 6), round(pt.z, 6)) not in static:
+                continue
+            if near is not None and (pt - near[0]).Length > near[1]:
                 continue
             try:
                 x, y = v.getPointOnViewport(pt)
@@ -3520,6 +3617,9 @@ class FusionNavigator(QtCore.QObject):
             if t in (ET.MouseButtonPress, ET.MouseButtonRelease) and self.mode is None:
                 if self._marking(ev):
                     return True
+            if t in (ET.MouseButtonPress, ET.MouseMove, ET.MouseButtonRelease) and self.mode is None:
+                if self._window_select(ev):
+                    return True
             if not P().GetBool("FusionNavigation", True):
                 return False
             if t == ET.Wheel:
@@ -3557,6 +3657,104 @@ class FusionNavigator(QtCore.QObject):
             QtWidgets.QApplication.sendEvent(self.vp, ne)
         finally:
             self._sending = False
+
+    def _window_select(self, ev):
+        """Fusion: drag in empty canvas = window selection (left to right: objects fully inside;
+        right to left: crossing, objects touched by the box)."""
+        ET = QtCore.QEvent.Type
+        t = ev.type()
+        rb = getattr(self, "_rb", None)
+        if t == ET.MouseButtonPress:
+            if ev.button() != Qt.MouseButton.LeftButton or not P().GetBool("WindowSelection", True):
+                return False
+            if ev.modifiers() & Qt.KeyboardModifier.AltModifier:
+                return False
+            if SketchSnapper.sketch_in_edit() is not None or Gui.Control.activeDialog():
+                return False
+            try:
+                if _controller is not None and _controller.picker.active:
+                    return False
+            except Exception:
+                pass
+            v = self.view()
+            if v is None:
+                return False
+            pos = self._pos(ev)
+            try:
+                if v.getObjectInfo(self.to_inv(pos)):
+                    return False              # on an object: FreeCAD selects it as usual
+            except Exception:
+                return False
+            band = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Shape.Rectangle, self.vp)
+            band.setGeometry(QtCore.QRect(pos.toPoint(), QtCore.QSize(1, 1)))
+            self._rb = (pos, band, ev.modifiers())
+            return True
+        if rb is None:
+            return False
+        p0, band, mods = rb
+        pos = self._pos(ev)
+        if t == ET.MouseMove:
+            r = QtCore.QRectF(p0, pos).normalized().toRect()
+            band.setGeometry(r)
+            if r.width() > 3 or r.height() > 3:
+                band.show()
+            return True
+        if t == ET.MouseButtonRelease and ev.button() == Qt.MouseButton.LeftButton:
+            self._rb = None
+            band.hide()
+            band.deleteLater()
+            add = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+            r = QtCore.QRectF(p0, pos).normalized()
+            if r.width() < 4 and r.height() < 4:
+                if not add:
+                    Gui.Selection.clearSelection()     # click on empty space
+                clear_region_selection()
+                return True
+            self._select_in(r, crossing=pos.x() < p0.x(), add=add)
+            return True
+        return False
+
+    def _select_in(self, rect, crossing, add):
+        v = self.view()
+        doc = App.ActiveDocument
+        if v is None or doc is None:
+            return
+        h = self.vp.height()
+        r = self.dpr()
+        hits = []
+        for o in doc.Objects:
+            try:
+                vo = o.ViewObject
+                if vo is None or not vo.Visibility or not hasattr(o, "Shape"):
+                    continue
+                if o.isDerivedFrom("PartDesign::Body"):
+                    pass
+                elif o.isDerivedFrom("Sketcher::SketchObject"):
+                    pass
+                elif o.isDerivedFrom("Part::Feature") and body_of(o) is None and not o.isDerivedFrom("Part::Datum"):
+                    pass
+                else:
+                    continue
+                bb = o.Shape.BoundBox
+                if not bb.isValid():
+                    continue
+                xs, ys = [], []
+                for x in (bb.XMin, bb.XMax):
+                    for y in (bb.YMin, bb.YMax):
+                        for z in (bb.ZMin, bb.ZMax):
+                            px, py = v.getPointOnViewport(App.Vector(x, y, z))
+                            xs.append(px / r)
+                            ys.append(h - py / r)
+                box = QtCore.QRectF(QtCore.QPointF(min(xs), min(ys)), QtCore.QPointF(max(xs), max(ys)))
+                if (crossing and rect.intersects(box)) or (not crossing and rect.contains(box)):
+                    hits.append(o)
+            except Exception:
+                continue
+        if not add:
+            Gui.Selection.clearSelection()
+        for o in hits:
+            Gui.Selection.addSelection(doc.Name, o.Name)
+        log_event("window select %d (%s)" % (len(hits), "crossing" if crossing else "window"))
 
     def _marking(self, ev):
         """Right click (without dragging) in the canvas opens the marking menu."""
@@ -7066,16 +7264,32 @@ def watch_overlays(mw):
             w.installEventFilter(_ov_watch)
 
 
+_dock_cache = {}
+
+
+def find_dock(mw, names):
+    """Dock widget by object name (cached: findChildren over the whole window is slow)."""
+    key = tuple(names)
+    d = _dock_cache.get(key)
+    if d is not None:
+        try:
+            if d.objectName() in names:
+                return d
+        except Exception:
+            pass
+    for d in mw.findChildren(QtWidgets.QDockWidget):
+        if d.objectName() in names:
+            _dock_cache[key] = d
+            return d
+    return None
+
+
 def manage_task_panel(mw, ctx):
     """Narrow, content-high task panel on the right of the canvas; Sketch Palette while sketching;
     nothing on the right when no command is running (as in Fusion)."""
     if not P().GetBool("CompactDialogs", True):
         return
-    tasks = None
-    for d in mw.findChildren(QtWidgets.QDockWidget):
-        if d.objectName() == "Tasks":
-            tasks = d
-            break
+    tasks = find_dock(mw, ("Tasks",))
     if tasks is None:
         return
     in_overlay = _class(tasks.parentWidget()) == "Gui::OverlaySplitter"
@@ -7282,11 +7496,23 @@ class Controller(QtCore.QObject):
 
     # -- periodic update ------------------------------------------------------------------
     def tick(self):
+        # smooth navigation: nothing to do while a mouse button is held (orbit, pan, drag)
+        try:
+            if QtWidgets.QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+                return
+        except Exception:
+            pass
         try:
             ctx = current_context()
             self.ctx = ctx
         except Exception:
             return
+        self._n = getattr(self, "_n", 0) + 1
+        # the "make sure" housekeeping (toolbars, panels, navigators...) runs on every third tick,
+        # or at once when the context changes
+        sig = (ctx.key(), len(App.listDocuments()))
+        heavy = self._n % 3 == 0 or sig != getattr(self, "_heavy_sig", None)
+        self._heavy_sig = sig
         if not ctx.editing_sketch:
             try:
                 SketchSnapper.sync_native(None, False)
@@ -7324,8 +7550,9 @@ class Controller(QtCore.QObject):
         except Exception:
             warn_exc("toolbar")
         try:
-            self._manage_toolbars(ctx, show_bar)
-            self._manage_menubar(show_bar)
+            if heavy:
+                self._manage_toolbars(ctx, show_bar)
+                self._manage_menubar(show_bar)
         except Exception:
             warn_exc("classic toolbars")
         try:
@@ -7336,7 +7563,8 @@ class Controller(QtCore.QObject):
                 self.dock.panel.refresh()
         except Exception:
             warn_exc("timeline")
-        update_synth_actions()
+        if heavy:
+            update_synth_actions()
         icons_on = P().GetBool("FusionIcons", True)
         if icons_on != getattr(self, "_icons_on", icons_on):
             _proxy_cache.clear()
@@ -7349,9 +7577,11 @@ class Controller(QtCore.QObject):
         self._icons_on = icons_on
         try:
             sync_actions(ctx)
-            watch_overlays(self.mw)
+            if heavy:
+                watch_overlays(self.mw)
             manage_task_panel(self.mw, ctx)
-            manage_property_panel(self.mw)
+            if heavy:
+                manage_property_panel(self.mw)
             if _manip is not None:
                 _manip.update()
             key = (ctx.key(), P().GetBool("FusionKeys", True))
@@ -7361,7 +7591,6 @@ class Controller(QtCore.QObject):
                     apply_keymap()
                 else:
                     revert_keymap()
-            self._n = getattr(self, "_n", 0) + 1
             if key[1] and self._n % 10 == 0:
                 resolve_key_conflicts(self.mw)
             if self._n % 10 == 5:
@@ -7372,7 +7601,8 @@ class Controller(QtCore.QObject):
         except Exception:
             warn_exc("fusion extras")
         try:
-            self._manage_window_bits(show_bar)
+            if heavy:
+                self._manage_window_bits(show_bar)
         except Exception:
             warn_exc("window")
         try:
@@ -7380,8 +7610,9 @@ class Controller(QtCore.QObject):
         except Exception:
             warn_exc("grid")
         try:
-            self._manage_navbars()
-            attach_navigators(self.mw)
+            if heavy:
+                self._manage_navbars()
+                attach_navigators(self.mw)
         except Exception:
             warn_exc("navbar")
 
@@ -7493,11 +7724,7 @@ class Controller(QtCore.QObject):
         """Browser floating over the canvas (Fusion): the model tree lives in FreeCAD's left
         overlay, see-through, about 250 px wide and only as tall as its content."""
         want = P().GetBool("FloatingBrowser", True) and P().GetBool("ShowToolbar", True)
-        tree = None
-        for d in self.mw.findChildren(QtWidgets.QDockWidget):
-            if d.objectName() in ("Model", "Tree view", "Combo View", "ComboView", "TreeView"):
-                tree = d
-                break
+        tree = find_dock(self.mw, ("Model", "Tree view", "Combo View", "ComboView", "TreeView"))
         if tree is None:
             return
         in_ov = _class(tree.parentWidget()) == "Gui::OverlaySplitter"

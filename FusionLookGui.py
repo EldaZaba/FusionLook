@@ -8264,6 +8264,22 @@ class Controller(QtCore.QObject):
                 return
         except Exception:
             pass
+        # never while a document recomputes (FreeCAD can process events in the middle of a
+        # recompute, and half-built shapes can make OpenCascade hang) or from inside a tick
+        if getattr(self, "_in_tick", False):
+            return
+        try:
+            if any(getattr(d, "Recomputing", False) for d in App.listDocuments().values()):
+                return
+        except Exception:
+            pass
+        self._in_tick = True
+        try:
+            self._tick()
+        finally:
+            self._in_tick = False
+
+    def _tick(self):
         try:
             ctx = current_context()
             self.ctx = ctx

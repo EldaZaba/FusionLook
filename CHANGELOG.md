@@ -22,6 +22,10 @@
 - Inspect > Interference: overlapping volume between bodies in red, see-through bodies, volume table, optional Create Bodies.
 - Surface and Mesh tabs: Part split/join/compound tools, Mirror, Scale, Fillet, Chamfer, Project to Surface; mesh Remesh, Reduce, Plane Cut, Combine, Separate and analysis tools.
 - Feature matrix FreeCAD / FusionLook / Fusion in FEATURES.md.
+- Inspect: Curvature Map, Isocurve, Minimum Radius (asks for the radius) and Accessibility (from the top, hidden faces found by a ray test) analysis next to Zebra and Draft.
+- Sketch: 3-Point Rectangle (Create > Rectangle).
+- Redrawn Move icon (a part with four arrows in the model plane) and new icons for Rib, Web, Thread and every analysis.
+- README rewritten with screenshots; showcase model (3-inch FPV quad, every part a parametric PartDesign body) in docs/FPV_Frame_3in.FCStd, built by tools/showcase_model.py; tools/showcase_shots.py and tools/icon_sheet.py regenerate the pictures.
 
 ## 2.2.0
 

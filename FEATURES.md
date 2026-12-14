@@ -38,7 +38,8 @@ partly · **✗** FreeCAD has no equivalent yet
 | Fillet, Chamfer, Shell, Draft | Fillet, Chamfer, Thickness, Draft | ✓ |
 | Scale | Part Scale | ✓ |
 | Combine | Boolean | ✓ |
-| Offset Face, Replace Face, Split Face, Silhouette Split | – | ✗ |
+| Offset Face | Press Pull on a face (adds or removes material behind it) | ◐ |
+| Replace Face, Split Face, Silhouette Split | – | ✗ |
 | Split Body | Slice, Slice Apart, Boolean Fragments | ✓ |
 | Move/Copy, Align | Transform, Placement, Alignment | ✓ |
 | Physical Material, Appearance | Set Material, Set Appearance, colour per face | ✓ |
@@ -53,7 +54,8 @@ partly · **✗** FreeCAD has no equivalent yet
 | Interference | Interference | ✓ |
 | Section Analysis | Section Cut, Clipping Plane | ✓ |
 | Zebra, Draft Analysis | Zebra Analysis, Draft Analysis | ✓ |
-| Curvature Map, Accessibility, Minimum Radius, Isocurve | – | ✗ |
+| Curvature Map, Isocurve, Minimum Radius Analysis | Curvature Map, Isocurve and Minimum Radius Analysis | ✓ |
+| Accessibility Analysis | Accessibility Analysis (seen from +Z, hidden faces found by ray test) | ◐ |
 | Curvature Comb | B-spline curvature comb in sketches | ◐ |
 | Display Component Colors | Random colour | ✓ |
 | Insert Derive | SubShapeBinder | ✓ |
@@ -68,7 +70,7 @@ partly · **✗** FreeCAD has no equivalent yet
 | Fusion | FusionLook / FreeCAD | |
 |---|---|---|
 | Line, Rectangle (2-point, center, rounded) | Line, Polyline, Rectangle, Centered, Rounded | ✓ |
-| 3-point rectangle | – | ✗ |
+| 3-point rectangle | 3-Point Rectangle (rectangle tool in its 3-corner mode) | ✓ |
 | Circle (center, 3-point) | Circle, 3-point circle | ✓ |
 | Circle 2-point, 2-tangent, 3-tangent | draw + constraints | ◐ |
 | Arc (3-point, center, tangent) | Arc, 3-point arc, polyline tangent mode | ✓ |

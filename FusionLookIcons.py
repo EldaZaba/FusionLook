@@ -273,13 +273,14 @@ def _draw(name, pn):
         pn.arrow(c, q(0, -11, 2), BLUE, 1.7, 3.0)
         pn.circle(c, 1.8, BLUE, 1.0, WHITE)
     elif name == "scale":
-        q = lambda a, b, c: iso(a, b, c, 12, 13)
+        k, oy = 0.72, 14.5
+        q = lambda a, b, c: iso(a, b, c, 12, oy, k)
         x0, y0, z0, X, Y, Z = -8, -8, -6, 8, 8, 8          # the scaled-up outline
         for face in ([(x0, y0, Z), (X, y0, Z), (X, Y, Z), (x0, Y, Z)],
                      [(X, y0, z0), (X, Y, z0), (X, Y, Z), (X, y0, Z)],
                      [(x0, Y, z0), (X, Y, z0), (X, Y, Z), (x0, Y, Z)]):
             pn.poly([q(*v) for v in face], None, BLUE, 1.0, dash=True)
-        pn.box(-8, -8, -6, 8, 8, 7, ox=12, oy=13)
+        pn.box(-8, -8, -6, 8, 8, 7, k=k, oy=oy)
         pn.arrow(q(0, 0, 1), q(6, 6, 7), BLUE, 1.6, 2.6)
     elif name == "split":
         pn.box(-6, -6, -5, 12, 12, 4)
@@ -368,15 +369,17 @@ def _draw(name, pn):
         pn.circle(c, 7.0, OUT, 1.4, QtGui.QColor(214, 220, 227))
         pn.circle(c, 2.6, OUT, 1.2, WHITE)
     elif name == "rib":
-        q = lambda a, b, c: iso(a, b, c, 12, 16)
-        pn.box(-8, -8, -6, 16, 16, 3, ox=12, oy=16)
-        pn.box(-8, -8, -3, 3, 16, 8, ox=12, oy=16)
-        pn.poly([q(-5, -1, -3), q(-5, -1, 4.5), q(7, -1, -3)], BLUE_F, BLUE, 1.3)
+        k, oy = 0.68, 14.0
+        q = lambda a, b, c: iso(a, b, c, 12, oy, k)
+        pn.box(-8, -8, -4, 16, 16, 3, k=k, oy=oy)
+        pn.box(-8, -8, -1, 3, 16, 11, k=k, oy=oy)
+        pn.poly([q(-5, 0, -1), q(-5, 0, 8), q(6, 0, -1)], BLUE_F, BLUE, 1.3)
     elif name == "web":
-        q = lambda a, b, c: iso(a, b, c)
-        pn.box(-8, -8, -6, 16, 16, 3)
+        k, oy = 0.72, 12.5
+        q = lambda a, b, c: iso(a, b, c, 12, oy, k)
+        pn.box(-8, -8, -4, 16, 16, 3, k=k, oy=oy)
         for a, b in (((-7, -1), (7, -1)), ((-1, -7), (-1, 7))):
-            pn.poly([q(a[0], a[1], -3), q(b[0], b[1], -3), q(b[0], b[1], 3), q(a[0], a[1], 3)], BLUE_F, BLUE, 1.2)
+            pn.poly([q(a[0], a[1], -1), q(b[0], b[1], -1), q(b[0], b[1], 6), q(a[0], a[1], 6)], BLUE_F, BLUE, 1.2)
     elif name == "thread":
         pn.poly([P(8, 3), P(16, 3), P(16, 21), P(8, 21)], QtGui.QColor(214, 220, 227), OUT, 1.0)
         for y in range(5, 21, 3):
@@ -390,6 +393,60 @@ def _draw(name, pn):
             path.cubicTo(P(8, 9 + k * 4.2), P(16, 15 + k * 4.2), P(24, 12 + k * 4.2))
             p.setPen(QtGui.QPen(QtGui.QColor(30, 30, 30), 1.8)); p.setBrush(Qt.BrushStyle.NoBrush); p.drawPath(path)
         p.restore()
+    elif name in ("curvature", "isocurve"):
+        path = QtGui.QPainterPath(P(3, 15))
+        path.cubicTo(P(8, 4), P(14, 3.5), P(21, 8))
+        path.lineTo(P(21, 15))
+        path.cubicTo(P(14, 10.5), P(8, 11), P(3, 21))
+        path.closeSubpath()
+        if name == "curvature":
+            g = QtGui.QLinearGradient(P(3, 12), P(21, 12))
+            for t, c in ((0.0, QtGui.QColor(33, 99, 230)), (0.35, QtGui.QColor(38, 198, 218)),
+                         (0.6, QtGui.QColor(124, 205, 72)), (0.8, QtGui.QColor(253, 216, 53)),
+                         (1.0, QtGui.QColor(229, 57, 53))):
+                g.setColorAt(t, c)
+            p.setBrush(QtGui.QBrush(g))
+        else:
+            p.setBrush(QtGui.QColor(214, 220, 227))
+        p.setPen(QtGui.QPen(OUT, 1.0))
+        p.drawPath(path)
+        if name == "isocurve":
+            p.save()
+            p.setClipPath(path)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QtGui.QPen(BLUE, 1.1))
+            def bz(q0, q1, q2, q3, t):
+                m = 1 - t
+                return P(m ** 3 * q0[0] + 3 * m * m * t * q1[0] + 3 * m * t * t * q2[0] + t ** 3 * q3[0],
+                         m ** 3 * q0[1] + 3 * m * m * t * q1[1] + 3 * m * t * t * q2[1] + t ** 3 * q3[1])
+            for k in range(1, 4):
+                t = k / 4.0
+                p.drawLine(bz((3, 15), (8, 4), (14, 3.5), (21, 8), t), bz((3, 21), (8, 11), (14, 10.5), (21, 15), t))
+            for k in range(1, 3):
+                t = k / 3.0
+                iso_l = QtGui.QPainterPath(P(3, 15 + 6 * t))
+                iso_l.cubicTo(P(8, 4 + 7 * t), P(14, 3.5 + 7 * t), P(21, 8 + 7 * t))
+                p.drawPath(iso_l)
+            p.restore()
+    elif name == "min_radius":
+        pn.circle(P(12, 11), 7, BLUE, 1.0, None, dash=True)
+        pn.line(P(5, 2), P(5, 11), OUT, 1.8)
+        path = QtGui.QPainterPath(P(5, 11))
+        path.arcTo(QtCore.QRectF(5, 4, 14, 14), 180, 90)
+        p.setPen(QtGui.QPen(QtGui.QColor(229, 57, 53), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        pn.line(P(12, 18), P(22, 18), OUT, 1.8)
+        pn.arrow(P(12, 11), P(7.4, 15.6), BLUE, 1.2, 2.2)
+    elif name == "accessibility":
+        pn.box(-7, -7, -7, 14, 14, 9, top=QtGui.QColor(102, 187, 106), side=QtGui.QColor(239, 83, 80),
+               dark=QtGui.QColor(229, 57, 53), k=0.75, oy=13.5)
+        pn.arrow(P(12, 0.5), P(12, 6.5), BLUE, 1.6, 2.4)
+    elif name == "sk_rect3":
+        a, b, c, d = P(3.5, 14.5), P(13.5, 4.5), P(20.5, 11.5), P(10.5, 21.5)
+        pn.poly([a, b, c, d], None, OUT, 1.6)
+        for q in (a, b, c):
+            pn.dot(q)
     elif name == "draft_analysis":
         q = lambda a, b, c: iso(a, b, c)
         pn.box(-7, -7, -6, 14, 14, 11, top=QtGui.QColor(102, 187, 106), side=QtGui.QColor(239, 83, 80),
@@ -581,6 +638,8 @@ def icon(name, size=64):
 COMMAND_ICONS = {
     "fl:CreateSketch": "create_sketch", "fl:Extrude": "extrude", "fl:PressPull": "press_pull",
     "fl:Toolbox": "toolbox", "fl:Export": "export", "fl:Home": "home", "fl:Loft": "loft", "fl:Interference": "interference",
+    "fl:Curvature": "curvature", "fl:Isocurve": "isocurve", "fl:MinRadius": "min_radius",
+    "fl:Accessibility": "accessibility", "fl:Rect3Point": "sk_rect3",
     "PartDesign_NewSketch": "create_sketch", "PartDesign_Pad": "extrude", "PartDesign_Pocket": "extrude_cut",
     "PartDesign_Revolution": "revolve", "PartDesign_Groove": "revolve_cut", "PartDesign_AdditivePipe": "sweep",
     "PartDesign_AdditiveLoft": "loft", "PartDesign_Hole": "hole", "PartDesign_LinearPattern": "pattern",

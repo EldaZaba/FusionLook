@@ -395,7 +395,8 @@ SOLID_TAB = [
     ("INSPECT", dict(
         big=["Std_Measure"],
         menu=["Std_Measure", "Std_MassProperties", "fl:Interference", "Part_CheckGeometry", "|",
-              "Part_SectionCut", "Std_ToggleClipPlane", "|", "fl:Zebra", "fl:DraftAnalysis", "|",
+              "Part_SectionCut", "Std_ToggleClipPlane", "|", "fl:Zebra", "fl:DraftAnalysis", "fl:Curvature",
+              "fl:Isocurve", "fl:MinRadius", "fl:Accessibility", "|",
               "Inspection_VisualInspection", "Materials_InspectMaterial", "Std_RandomColor", "|",
               "Std_SceneInspector", "Std_DependencyGraph"])),
     ("INSERT", dict(
@@ -470,7 +471,7 @@ SKETCH_TAB = [
         big=["Sketcher_CreateLine", "Sketcher_CreateRectangle", "Sketcher_CreateCircle",
              "Sketcher_CreateArc", "Sketcher_CreatePolyline", "Sketcher_CreateSlot"],
         menu=["Sketcher_CreateLine", "Sketcher_CreatePolyline",
-              ("Rectangle", ["Sketcher_CreateRectangle", "Sketcher_CreateRectangle_Center",
+              ("Rectangle", ["Sketcher_CreateRectangle", "fl:Rect3Point", "Sketcher_CreateRectangle_Center",
                              "Sketcher_CreateOblong"]),
               ("Circle", ["Sketcher_CreateCircle", "Sketcher_Create3PointCircle"]),
               ("Arc", ["Sketcher_CreateArc", "Sketcher_Create3PointArc"]),
@@ -601,14 +602,31 @@ def theme_colors(ref=None):
     return QtGui.QColor(246, 247, 248), QtGui.QColor(27, 27, 27)
 
 
+def text_color(widget):
+    """Text colour that reads on the theme: some dark style sheets keep a light-theme palette
+    (dark text), which made labels nearly invisible on the dark toolbar."""
+    c = widget.palette().color(QtGui.QPalette.ColorRole.WindowText)
+    try:
+        dark = _theme_is_dark()
+    except Exception:
+        dark = False
+    if dark and c.lightness() < 140:
+        c = QtGui.QColor(228, 230, 233)
+    elif not dark and c.lightness() > 160:
+        c = QtGui.QColor(30, 30, 30)
+    return c
+
+
 def dim_color(widget, alpha=0.6):
     """Window text colour at reduced strength - readable on light and dark themes."""
-    c = widget.palette().color(QtGui.QPalette.ColorRole.WindowText)
+    c = text_color(widget)
     return "rgba(%d,%d,%d,%d)" % (c.red(), c.green(), c.blue(), int(255 * alpha))
 
 
 def bar_qss(widget):
-    return BAR_QSS.replace("@TABDIM@", dim_color(widget, 0.62)).replace("@SEP@", dim_color(widget, 0.25))
+    c = text_color(widget)
+    return BAR_QSS.replace("@TABDIM@", dim_color(widget, 0.62)).replace("@SEP@", dim_color(widget, 0.25)) \
+        .replace("palette(window-text)", "rgb(%d,%d,%d)" % (c.red(), c.green(), c.blue()))
 
 
 class GroupWidget(QtWidgets.QWidget):
@@ -5285,17 +5303,24 @@ class AnalysisOverlay(object):
         self.mode = None
         self._sig = None
 
+    MODES = {"zebra": "fl:Zebra", "draft": "fl:DraftAnalysis", "curvature": "fl:Curvature",
+             "minradius": "fl:MinRadius", "iso": "fl:Isocurve", "access": "fl:Accessibility"}
+
     def set_mode(self, mode):
         self.mode = mode
-        for k, other in (("zebra", "fl:DraftAnalysis"), ("draft", "fl:Zebra")):
-            if mode == k:
-                a = _fl_actions.get(other)
+        for k, key in self.MODES.items():
+            if k != mode:
+                a = _fl_actions.get(key)
                 if a is not None and a.isChecked():
                     a.blockSignals(True)
                     a.setChecked(False)
                     a.blockSignals(False)
         self._sig = None
-        self.refresh()
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.refresh()
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _solids(self, doc):
         out = []
@@ -5331,7 +5356,8 @@ class AnalysisOverlay(object):
             self._sig = None
             return
         solids = self._solids(doc)
-        sig = (self.mode, doc.Name, tuple((o.Name, o.Shape.hashCode()) for o in solids))
+        sig = (self.mode, doc.Name, P().GetFloat("MinRadiusAnalysis", 2.0),
+               tuple((o.Name, o.Shape.hashCode()) for o in solids))
         if sig == self._sig:
             return
         self._sig = sig
@@ -5349,8 +5375,12 @@ class AnalysisOverlay(object):
         try:
             if self.mode == "zebra":
                 self._zebra(root, solids, coin)
-            else:
+            elif self.mode == "draft":
                 self._draft(root, solids, coin)
+            elif self.mode == "iso":
+                self._isocurves(root, solids, coin)
+            else:
+                self._colored(root, solids, coin)
         except Exception:
             warn_exc("analysis")
         v.getSceneGraph().addChild(root)
@@ -5452,7 +5482,230 @@ class AnalysisOverlay(object):
             root.addChild(sep)
 
 
+    # --- per-vertex colour maps: Curvature Map, Minimum Radius, Accessibility -------------------------
+    @staticmethod
+    def _size(solids):
+        bb = App.BoundBox()
+        for o in solids:
+            bb.add(o.Shape.BoundBox)
+        return max(1.0, bb.DiagonalLength)
+
+    @staticmethod
+    def _ramp(t):
+        c = QtGui.QColor.fromHsvF(0.62 * (1.0 - max(0.0, min(1.0, t))), 0.72, 0.96)
+        return (c.redF(), c.greenF(), c.blueF())
+
+    def _sample(self, solids, size):
+        """[(obj, pts, normals, kmax, tri_index)] - exact normals and the larger principal curvature."""
+        out = []
+        dev = max(0.01, size / 1500.0)
+        for o in solids:
+            pts, nrm, kk, idx = [], [], [], []
+            for f in o.Shape.Faces:
+                try:
+                    vs, tris = f.tessellate(dev)
+                except Exception:
+                    continue
+                planar = type(f.Surface).__name__ == "Plane"
+                base = len(pts)
+                for p in vs:
+                    k = 0.0
+                    try:
+                        uv = f.Surface.parameter(p)
+                        n = f.normalAt(uv[0], uv[1])
+                        if not planar:
+                            k = max(abs(c) for c in f.curvatureAt(uv[0], uv[1]))
+                    except Exception:
+                        n = App.Vector(0, 0, 1)
+                    pts.append((p.x, p.y, p.z))
+                    nrm.append((n.x, n.y, n.z))
+                    kk.append(k)
+                for a, b, c in tris:
+                    idx += [base + a, base + b, base + c, -1]
+            if pts:
+                out.append((o, pts, nrm, kk, idx))
+        return out
+
+    @staticmethod
+    def _occluded(samples, d, size):
+        """For every sampled vertex: is something above it when looking along -d (ray towards +d)?"""
+        import numpy as np
+        d = np.array([d.x, d.y, d.z], float)
+        d /= np.linalg.norm(d)
+        e1 = np.cross(d, [1.0, 0, 0] if abs(d[0]) < 0.9 else [0, 1.0, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(d, e1)
+        R = np.stack([e1, e2, d])
+        tris = []
+        for _o, pts, _n, _k, idx in samples:
+            P3 = np.asarray(pts, float) @ R.T
+            I = np.asarray(idx, int).reshape(-1, 4)[:, :3]
+            tris.append(P3[I])
+        T = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+        a, b, c = T[:, 0], T[:, 1], T[:, 2]
+        v0 = b[:, :2] - a[:, :2]
+        v1 = c[:, :2] - a[:, :2]
+        den = v0[:, 0] * v1[:, 1] - v1[:, 0] * v0[:, 1]
+        ok = np.abs(den) > 1e-12
+        a, b, c, v0, v1, den = a[ok], b[ok], c[ok], v0[ok], v1[ok], den[ok]
+        lo = np.minimum(np.minimum(a[:, :2], b[:, :2]), c[:, :2])
+        hi = np.maximum(np.maximum(a[:, :2], b[:, :2]), c[:, :2])
+        eps = size * 2e-4
+        result = []
+        for _o, pts, _n, _k, _idx in samples:
+            Q = np.asarray(pts, float) @ R.T
+            occ = np.zeros(len(Q), bool)
+            for s0 in range(0, len(Q), 128):
+                q = Q[s0:s0 + 128]
+                inb = ((q[:, None, 0] >= lo[None, :, 0]) & (q[:, None, 0] <= hi[None, :, 0])
+                       & (q[:, None, 1] >= lo[None, :, 1]) & (q[:, None, 1] <= hi[None, :, 1]))
+                qi, ti = np.nonzero(inb)
+                if not len(qi):
+                    continue
+                w = q[qi, :2] - a[ti, :2]
+                u = (w[:, 0] * v1[ti, 1] - v1[ti, 0] * w[:, 1]) / den[ti]
+                v = (v0[ti, 0] * w[:, 1] - w[:, 0] * v0[ti, 1]) / den[ti]
+                z = a[ti, 2] + u * (b[ti, 2] - a[ti, 2]) + v * (c[ti, 2] - a[ti, 2])
+                hit = (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (z > q[qi, 2] + eps)
+                occ[s0 + qi[hit]] = True
+            result.append(occ)
+        return result
+
+    def _colored(self, root, solids, coin):
+        size = self._size(solids)
+        samples = self._sample(solids, size)
+        occl = None
+        pull = App.Vector(0, 0, 1)
+        if self.mode == "access":
+            occl = self._occluded(samples, pull, size)
+        rmin = P().GetFloat("MinRadiusAnalysis", 2.0)
+        grey = (0.72, 0.74, 0.77)
+        for i, (o, pts, nrm, kk, idx) in enumerate(samples):
+            cols = []
+            for j, k in enumerate(kk):
+                if self.mode == "curvature":
+                    t = 0.0 if k <= 1e-9 else math.log(max(1.0, k * size / 4.0)) / math.log(60.0)
+                    cols.append(self._ramp(t))
+                elif self.mode == "minradius":
+                    r = 1.0 / k if k > 1e-9 else 1e9
+                    cols.append((0.90, 0.22, 0.20) if r < rmin - 1e-6 else
+                                (0.98, 0.80, 0.20) if r < 1.5 * rmin else grey)
+                else:
+                    n = nrm[j]
+                    facing = n[0] * pull.x + n[1] * pull.y + n[2] * pull.z
+                    cols.append((0.30, 0.75, 0.35) if facing > 0.02 and not occl[i][j] else
+                                (0.98, 0.82, 0.20) if abs(facing) <= 0.02 and not occl[i][j] else
+                                (0.90, 0.25, 0.22))
+            sep = coin.SoSeparator()
+            co = coin.SoCoordinate3()
+            co.point.setValues(0, len(pts), pts)
+            nm = coin.SoNormal()
+            nm.vector.setValues(0, len(nrm), nrm)
+            nb = coin.SoNormalBinding()
+            nb.value = coin.SoNormalBinding.PER_VERTEX_INDEXED
+            m = coin.SoMaterial()
+            m.diffuseColor.setValues(0, len(cols), cols)
+            mb = coin.SoMaterialBinding()
+            mb.value = coin.SoMaterialBinding.PER_VERTEX_INDEXED
+            fs = coin.SoIndexedFaceSet()
+            fs.coordIndex.setValues(0, len(idx), idx)
+            fs.normalIndex.setValues(0, len(idx), idx)
+            fs.materialIndex.setValues(0, len(idx), idx)
+            for n in (co, nm, nb, m, mb, fs):
+                sep.addChild(n)
+            root.addChild(sep)
+
+    # --- Isocurve analysis: U and V parameter lines on every curved face ----------------------------------
+    def _isocurves(self, root, solids, coin):
+        pts, nums = [], []
+        lines, samples = 6, 24
+        for o in solids:
+            for f in o.Shape.Faces:
+                if type(f.Surface).__name__ == "Plane":
+                    continue
+                try:
+                    u0, u1, v0, v1 = f.ParameterRange
+                except Exception:
+                    continue
+                for along_u in (True, False):
+                    for i in range(1, lines + 1):
+                        t = i / float(lines + 1)
+                        run = []
+                        for j in range(samples + 1):
+                            s_ = j / float(samples)
+                            u = u0 + (u1 - u0) * (s_ if along_u else t)
+                            v = v0 + (v1 - v0) * (t if along_u else s_)
+                            try:
+                                inside = f.isPartOfDomain(u, v)
+                                q = f.valueAt(u, v) if inside else None
+                            except Exception:
+                                q = None
+                            if q is not None:
+                                run.append((q.x, q.y, q.z))
+                            elif run:
+                                if len(run) > 1:
+                                    pts.extend(run)
+                                    nums.append(len(run))
+                                run = []
+                        if len(run) > 1:
+                            pts.extend(run)
+                            nums.append(len(run))
+        if not pts:
+            return
+        sep = coin.SoSeparator()
+        lm = coin.SoLightModel()
+        lm.model = coin.SoLightModel.BASE_COLOR
+        m = coin.SoMaterial()
+        m.diffuseColor = (0.12, 0.53, 0.90)
+        ds = coin.SoDrawStyle()
+        ds.lineWidth = 1.5
+        co = coin.SoCoordinate3()
+        co.point.setValues(0, len(pts), pts)
+        ls = coin.SoLineSet()
+        ls.numVertices.setValues(0, len(nums), nums)
+        for n in (lm, m, ds, co, ls):
+            sep.addChild(n)
+        root.addChild(sep)
+
+
 _analysis = AnalysisOverlay()
+
+
+def toggle_min_radius(on):
+    if on:
+        r, ok = QtWidgets.QInputDialog.getDouble(Gui.getMainWindow(), "Minimum Radius Analysis",
+                                                 "Show where the surface radius is smaller than (mm):",
+                                                 P().GetFloat("MinRadiusAnalysis", 2.0), 0.01, 10000.0, 2)
+        if not ok:
+            a = _fl_actions.get("fl:MinRadius")
+            if a is not None:
+                a.blockSignals(True)
+                a.setChecked(False)
+                a.blockSignals(False)
+            return
+        P().SetFloat("MinRadiusAnalysis", r)
+    _analysis.set_mode("minradius" if on else None)
+
+
+def start_rect3():
+    """Fusion's 3-Point Rectangle: FreeCAD's rectangle tool in its '3 corners' mode."""
+    run_cmd("Sketcher_CreateRectangle")
+
+    def pick(tries=[0]):
+        tries[0] += 1
+        for cb in Gui.getMainWindow().findChildren(QtWidgets.QComboBox):
+            par = cb.parent()
+            if not cb.isVisible() or par is None or "SketcherToolDefaultWidget" not in par.objectName():
+                continue
+            texts = [cb.itemText(i).lower() for i in range(cb.count())]
+            i = next((k for k, t in enumerate(texts) if "3 corner" in t), 2 if cb.count() == 4 else -1)
+            if i >= 0:
+                cb.setCurrentIndex(i)
+                return
+        if tries[0] < 20:
+            QtCore.QTimer.singleShot(50, pick)
+
+    QtCore.QTimer.singleShot(0, pick)
 
 
 def start_loft():
@@ -5581,6 +5834,33 @@ def fl_action(key):
         a.setToolTip("<b>Draft Analysis</b><br>Faces coloured by their draft against the Z direction: "
                      "green positive, red negative, yellow less than 1 degree.")
         a.toggled.connect(lambda on: _analysis.set_mode("draft" if on else None))
+    elif key == "fl:Curvature":
+        a = QAction(nice_icon("fl:Curvature", cmd_icon("Part_CheckGeometry")), "Curvature Map Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Curvature Map Analysis</b><br>Surfaces coloured by how strongly they curve: "
+                     "blue flat, through green and yellow to red for tight radii.")
+        a.toggled.connect(lambda on: _analysis.set_mode("curvature" if on else None))
+    elif key == "fl:Isocurve":
+        a = QAction(nice_icon("fl:Isocurve", cmd_icon("Part_CheckGeometry")), "Isocurve Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Isocurve Analysis</b><br>U and V parameter lines on every curved face.")
+        a.toggled.connect(lambda on: _analysis.set_mode("iso" if on else None))
+    elif key == "fl:MinRadius":
+        a = QAction(nice_icon("fl:MinRadius", cmd_icon("PartDesign_Fillet")), "Minimum Radius Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Minimum Radius Analysis</b><br>Red where a surface curves tighter than the radius you "
+                     "enter (for example the smallest cutter), yellow close to it.")
+        a.toggled.connect(toggle_min_radius)
+    elif key == "fl:Accessibility":
+        a = QAction(nice_icon("fl:Accessibility", cmd_icon("Part_CheckGeometry")), "Accessibility Analysis", mw)
+        a.setCheckable(True)
+        a.setToolTip("<b>Accessibility Analysis</b><br>Seen from the top (+Z): green faces can be reached, "
+                     "red ones face away or are hidden under other geometry.")
+        a.toggled.connect(lambda on: _analysis.set_mode("access" if on else None))
+    elif key == "fl:Rect3Point":
+        a = QAction(nice_icon("fl:Rect3Point", cmd_icon("Sketcher_CreateRectangle")), "3-Point Rectangle", mw)
+        a.setToolTip("<b>3-Point Rectangle</b><br>Two corners set one side and its angle, the third the width.")
+        a.triggered.connect(start_rect3)
     elif key == "fl:Interference":
         a = QAction(nice_icon("fl:Interference", cmd_icon("Part_CheckGeometry")), "Interference", mw)
         a.setToolTip("<b>Interference</b><br>Find where bodies overlap. Select bodies first, or check all visible ones.")

@@ -41,7 +41,7 @@ partly · **✗** FreeCAD has no equivalent yet
 | Offset Face | Press Pull on a face (adds or removes material behind it) | ◐ |
 | Replace Face, Split Face, Silhouette Split | – | ✗ |
 | Split Body | Slice, Slice Apart, Boolean Fragments | ✓ |
-| Move/Copy, Align | Transform, Placement, Alignment | ✓ |
+| Move/Copy (bodies, sketches, Create Copy), Align | Move/Copy (transform triad for bodies, offset and copy for sketches), Placement, Alignment | ✓ |
 | Physical Material, Appearance | Set Material, Set Appearance, colour per face | ✓ |
 | Change Parameters | Variable Set, Spreadsheet, expressions in every field | ✓ |
 | Compute All | Refresh | ✓ |

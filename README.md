@@ -147,8 +147,9 @@ All icons are original flat artwork drawn in code (`FusionLookIcons.py`), in a c
 - **MODIFY**:
   - Press Pull (Q), Fillet, Chamfer, Shell, Draft, Scale;
   - Combine, Split Body, Align;
-  - **Move/Copy**, Physical Material, Appearance, Change Parameters, Compute All.
-- **Copy / paste** bodies with Ctrl+C / Ctrl+V: you get a full copy with no dependency dialogs.
+  - **Move/Copy** (M): the transform triad for bodies; for sketches a distance, an angle and Create Copy;
+  - Physical Material, Appearance, Change Parameters, Compute All.
+- **Copy / paste** bodies and sketches with Ctrl+C / Ctrl+V: you get a full copy with no dependency dialogs, and Move/Copy opens on it so you can place it.
 - Rib, Web and Thread are made from normal FreeCAD features (an editable profile plus a Pad, or a helix cut). They stay parametric and appear on the timeline.
 
 ### Inspect
